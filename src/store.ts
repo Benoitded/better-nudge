@@ -43,7 +43,7 @@ export interface SendPatch {
 }
 export type Store = ReturnType<typeof createStore>;
 
-const MAX_ATTEMPTS = 3;
+export const MAX_ATTEMPTS = 3;
 // Sequences come from the config and are few; this only beats the adapter's default limit of 100.
 const MAX_SETTINGS = 1000;
 

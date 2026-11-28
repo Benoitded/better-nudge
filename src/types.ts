@@ -9,7 +9,8 @@ export type SkipReason =
   | "budget"
   | "not_eligible"
   | "no_recipient"
-  | "unstable_anchor";
+  | "unstable_anchor"
+  | "error";
 
 export interface NudgeUser {
   id: string;
@@ -97,6 +98,7 @@ export interface SequenceReport {
   dryRun: number;
   failed: number;
   skipped: Partial<Record<SkipReason, number>>;
+  error?: string;
 }
 export interface RunReport {
   startedAt: string;

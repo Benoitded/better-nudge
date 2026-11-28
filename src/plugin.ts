@@ -2,6 +2,7 @@ import type { BetterAuthPlugin } from "better-auth/types";
 import { track } from "./activity";
 import { validateSequences } from "./define";
 import { trackEndpoints } from "./endpoints/track";
+import { unsubscribeEndpoints } from "./endpoints/unsubscribe";
 import { nudgeSchema } from "./schema";
 import { createStore } from "./store";
 import type { NudgeOptions } from "./types";
@@ -19,7 +20,7 @@ export function nudge(options: NudgeOptions) {
     id: "nudge",
     schema: nudgeSchema,
     options,
-    endpoints: trackEndpoints(),
+    endpoints: { ...trackEndpoints(), ...unsubscribeEndpoints(options) },
     init(ctx) {
       // Better Auth runs `after` hooks once the surrounding transaction has committed, and the store
       // relies on a failed insert being re-read, which a Postgres transaction cannot do: so use the root adapter.

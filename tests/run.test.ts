@@ -1,0 +1,427 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sequence, step } from "../src/define";
+import { resolveOptions, sendKey } from "../src/engine/evaluate";
+import { runNudges } from "../src/engine/run";
+import { createStore, type Store } from "../src/store";
+import type { Category, EmailContent, NudgeOptions, OutgoingEmail, SequenceDef, Template } from "../src/types";
+import { verifyUnsubscribe } from "../src/unsubscribe";
+import { makePgAuth } from "./helpers/pgAuth";
+
+const NOW = new Date("2026-06-01T12:00:00.000Z");
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const ANCHOR = new Date(NOW.getTime() - 5 * DAY);
+const later = (ms: number) => new Date(NOW.getTime() + ms);
+
+const base: NudgeOptions = { secret: "s", from: "test@example.com", send: async () => {}, sequences: [] };
+const h = await makePgAuth(base);
+afterAll(() => h.close());
+const store = createStore(h.adapter);
+
+let n = 0;
+async function makeUser(): Promise<string> {
+  n++;
+  const user = await h.adapter.create<{ id: string }>({
+    model: "user",
+    data: { name: `u${n}`, email: `u${n}@example.com`, emailVerified: false, createdAt: ANCHOR, updatedAt: ANCHOR },
+  });
+  return user.id;
+}
+const emailOf = async (id: string) => (await store.getUser(id))?.email;
+
+const tpl: Template = () => ({ subject: "Hello", text: "Body" });
+
+/** A one-step sequence (due at NOW) whose candidates are exactly these users, anchored 5 days before NOW. */
+function seqFor(
+  id: string,
+  users: string[],
+  o: { mode?: SequenceDef["mode"]; category?: Category; template?: Template } = {},
+): SequenceDef {
+  return sequence(id, {
+    candidates: async () => users.map((userId) => ({ userId, anchor: ANCHOR })),
+    steps: [step("5d", { template: o.template ?? tpl, category: o.category })],
+    mode: o.mode ?? "live",
+  });
+}
+
+const liveKey = (seq: string, userId: string) => sendKey("live", seq, 0, userId, ANCHOR);
+
+type Send = NudgeOptions["send"];
+const okSend = () => vi.fn<Send>(async () => ({ id: "re_1" }));
+
+function run(sequences: SequenceDef[], send: Send, extra: Partial<NudgeOptions> = {}, now = NOW, st: Store = store) {
+  const opts = resolveOptions({ ...base, send, sequences, ...extra }, "http://localhost:3000");
+  return runNudges(st, { ...opts, basePath: "/api/auth" }, now);
+}
+
+let info: ReturnType<typeof vi.spyOn>;
+let error: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+  info = vi.spyOn(console, "info").mockImplementation(() => {});
+  error = vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => {
+  info.mockRestore();
+  error.mockRestore();
+  vi.doUnmock("@react-email/render");
+});
+
+describe("runNudges", () => {
+  it("live: sends once, row sent with providerId, report.sent 1, send received idempotencyKey === row.key", async () => {
+    const id = await makeUser();
+    const template = vi.fn(tpl);
+    const send = okSend();
+    const off = seqFor("run-live-off", [id], { mode: "off" });
+    const report = await run([seqFor("run-live", [id], { template }), off], send);
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const key = liveKey("run-live", id);
+    const email = send.mock.calls[0][0];
+    expect(email).toMatchObject({
+      from: "test@example.com",
+      to: await emailOf(id),
+      subject: "Hello",
+      text: "Body",
+      idempotencyKey: key,
+    });
+    expect(await store.findSend(key)).toMatchObject({
+      status: "sent",
+      providerId: "re_1",
+      sentAt: NOW,
+      subject: "Hello",
+      to: await emailOf(id),
+      attempts: 1,
+    });
+    expect(template.mock.calls[0][0]).toMatchObject({
+      user: { id },
+      data: {},
+      sequence: "run-live",
+      step: 0,
+      anchor: ANCHOR,
+      appUrl: "http://localhost:3000",
+    });
+    expect(report).toMatchObject({
+      startedAt: NOW.toISOString(),
+      tripped: false,
+      perSequence: {
+        "run-live": { sent: 1, dryRun: 0, failed: 0, skipped: {} },
+        "run-live-off": { sent: 0, dryRun: 0, failed: 0, skipped: {} },
+      },
+    });
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(info.mock.calls[0][0] as string)).toEqual({ nudge: "run", ...report });
+  });
+
+  it("two runNudges in parallel send once", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const seq = seqFor("run-parallel", [id]);
+    const [a, b] = await Promise.all([run([seq], send), run([seq], send)]);
+    expect(send).toHaveBeenCalledTimes(1);
+    const total = (r: typeof a) => r.perSequence["run-parallel"];
+    expect(total(a).sent + total(b).sent).toBe(1);
+    expect((total(a).skipped.already_sent ?? 0) + (total(b).skipped.already_sent ?? 0)).toBe(1);
+  });
+
+  it("a second run the next hour skips already_sent and does not send", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const seq = seqFor("run-twice", [id]);
+    await run([seq], send);
+    const report = await run([seq], send, {}, later(HOUR));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report.perSequence["run-twice"]).toEqual({ sent: 0, dryRun: 0, failed: 0, skipped: { already_sent: 1 } });
+  });
+
+  it("dry_run renders but does not send, then live sends once", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const seq = seqFor("run-dry", [id], { mode: "dry_run" });
+    const report = await run([seq], send);
+    expect(send).not.toHaveBeenCalled();
+    expect(report.perSequence["run-dry"]).toMatchObject({ sent: 0, dryRun: 1 });
+    expect(await store.findSend(sendKey("dry_run", "run-dry", 0, id, ANCHOR))).toMatchObject({
+      status: "dry_run",
+      subject: "Hello",
+      to: await emailOf(id),
+    });
+
+    await store.setMode("run-dry", "live", "admin");
+    await run([seq], send, {}, later(HOUR));
+    await run([seq], send, {}, later(2 * HOUR));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await store.findSend(liveKey("run-dry", id))).toMatchObject({ status: "sent" });
+  });
+
+  it("a send that throws is retried, up to 3 attempts", async () => {
+    const id = await makeUser();
+    const send = vi.fn<Send>(async () => {
+      throw new Error("provider refused");
+    });
+    const seq = seqFor("run-throws", [id]);
+    const key = liveKey("run-throws", id);
+
+    const first = await run([seq], send);
+    expect(first.perSequence["run-throws"]).toMatchObject({ sent: 0, failed: 1 });
+    expect(await store.findSend(key)).toMatchObject({
+      status: "failed",
+      retryable: true,
+      error: "provider refused",
+      attempts: 1,
+    });
+
+    await run([seq], send, {}, later(HOUR));
+    await run([seq], send, {}, later(2 * HOUR));
+    expect(await store.findSend(key)).toMatchObject({ status: "failed", attempts: 3 });
+    const fourth = await run([seq], send, {}, later(3 * HOUR));
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(fourth.perSequence["run-throws"].skipped).toEqual({ already_sent: 1 });
+  });
+
+  it("a send error is cut to 500 characters", async () => {
+    const id = await makeUser();
+    const send = vi.fn<Send>(async () => {
+      throw new Error("x".repeat(600));
+    });
+    await run([seqFor("run-long-error", [id])], send);
+    expect((await store.findSend(liveKey("run-long-error", id)))?.error).toHaveLength(500);
+  });
+
+  it("a send that never resolves times out, is not retryable, and the run goes on (Review Focus 4)", async () => {
+    const [stuck, next] = [await makeUser(), await makeUser()];
+    const stuckEmail = await emailOf(stuck);
+    const send = vi.fn<Send>((email: OutgoingEmail) =>
+      email.to === stuckEmail ? new Promise(() => {}) : Promise.resolve({ id: "re_2" }),
+    );
+    const seq = seqFor("run-timeout", [stuck, next]);
+    const report = await run([seq], send, { sendTimeoutMs: 50 });
+    expect(report.perSequence["run-timeout"]).toMatchObject({ sent: 1, failed: 1 });
+    expect(await store.findSend(liveKey("run-timeout", stuck))).toMatchObject({
+      status: "failed",
+      retryable: false,
+      error: "send timed out",
+    });
+
+    const again = await run([seq], send, { sendTimeoutMs: 50 }, later(HOUR));
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(again.perSequence["run-timeout"].skipped).toEqual({ already_sent: 2 });
+  });
+
+  it("a row left claimed by a crash is never sent again", async () => {
+    const id = await makeUser();
+    const key = liveKey("run-crash", id);
+    await store.claimSend({
+      key,
+      userId: id,
+      sequence: "run-crash",
+      step: 0,
+      anchor: ANCHOR,
+      mode: "live",
+      category: "marketing",
+      status: "claimed",
+      to: "x@example.com",
+      subject: "",
+    });
+    const send = okSend();
+    const report = await run([seqFor("run-crash", [id])], send);
+    expect(send).not.toHaveBeenCalled();
+    expect(report.perSequence["run-crash"].skipped).toEqual({ already_sent: 1 });
+    expect(await store.findSend(key)).toMatchObject({ status: "claimed" });
+  });
+
+  it("a template with no body fails with template returned no body (Review Focus 3)", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const template: Template = () => ({ subject: "Only a subject" });
+    const report = await run([seqFor("run-nobody", [id], { template })], send);
+    expect(send).not.toHaveBeenCalled();
+    expect(report.perSequence["run-nobody"]).toMatchObject({ failed: 1 });
+    expect(await store.findSend(liveKey("run-nobody", id))).toMatchObject({
+      status: "failed",
+      retryable: false,
+      error: "template returned no body",
+    });
+  });
+
+  it("a template that throws fails, not retryable, with its message", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const template: Template = () => {
+      throw new Error("missing data.price");
+    };
+    await run([seqFor("run-tpl-throws", [id], { template })], send);
+    expect(send).not.toHaveBeenCalled();
+    expect(await store.findSend(liveKey("run-tpl-throws", id))).toMatchObject({
+      status: "failed",
+      retryable: false,
+      error: "missing data.price",
+    });
+  });
+
+  it("a react template without @react-email/render fails with the install message (Review Focus 3)", async () => {
+    vi.doMock("@react-email/render", () => {
+      throw new Error("Cannot find module '@react-email/render'");
+    });
+    const id = await makeUser();
+    const send = okSend();
+    const template: Template = () => ({ subject: "React", react: { type: "div" } }) as EmailContent;
+    await run([seqFor("run-react-missing", [id], { template })], send);
+    expect(send).not.toHaveBeenCalled();
+    expect(await store.findSend(liveKey("run-react-missing", id))).toMatchObject({
+      status: "failed",
+      retryable: false,
+      error: "install @react-email/render to use react templates",
+    });
+  });
+
+  it("a react template is rendered to html and text by @react-email/render", async () => {
+    const render = vi.fn(async (_el: unknown, o?: { plainText?: boolean }) => (o?.plainText ? "plain" : "<p>html</p>"));
+    vi.doMock("@react-email/render", () => ({ render }));
+    const id = await makeUser();
+    const send = okSend();
+    const element = { type: "div" };
+    const template: Template = () => ({ subject: "React", react: element });
+    await run([seqFor("run-react", [id], { template })], send);
+    expect(send.mock.calls[0][0]).toMatchObject({ html: "<p>html</p>", text: "plain" });
+    expect(render).toHaveBeenCalledWith(element);
+  });
+
+  it("maxPerRun 2 with 5 due: 2 sent, tripped", async () => {
+    const users = [];
+    for (let i = 0; i < 5; i++) users.push(await makeUser());
+    const send = okSend();
+    const report = await run([seqFor("run-breaker", users), seqFor("run-breaker-b", users)], send, { maxPerRun: 2 });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(report.tripped).toBe(true);
+    expect(report.perSequence["run-breaker"].sent).toBe(2);
+    expect(report.perSequence["run-breaker-b"]).toEqual({ sent: 0, dryRun: 0, failed: 0, skipped: {} });
+  });
+
+  it("maxPerRun 2 with exactly 2 due: not tripped", async () => {
+    const users = [await makeUser(), await makeUser()];
+    const report = await run([seqFor("run-breaker-exact", users)], okSend(), { maxPerRun: 2 });
+    expect(report.tripped).toBe(false);
+  });
+
+  it("budget: the first sequence in config is sent, the second waits for the next day inside the grace", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const seqs = [seqFor("run-budget-a", [id]), seqFor("run-budget-b", [id])];
+    const today = await run(seqs, send);
+    expect(today.perSequence["run-budget-a"].sent).toBe(1);
+    expect(today.perSequence["run-budget-b"].skipped).toEqual({ budget: 1 });
+
+    const tomorrow = await run(seqs, send, {}, later(25 * HOUR));
+    expect(tomorrow.perSequence["run-budget-b"].sent).toBe(1);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("testRecipient replaces the recipient, in the email and the row", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    await run([seqFor("run-test-to", [id])], send, { testRecipient: "qa@example.com" });
+    expect(send.mock.calls[0][0].to).toBe("qa@example.com");
+    expect(await store.findSend(liveKey("run-test-to", id))).toMatchObject({ to: "qa@example.com" });
+  });
+
+  it("a marketing email carries both List-Unsubscribe headers, a transactional one none", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const template = vi.fn(tpl);
+    await run([seqFor("run-mkt", [id], { template })], send);
+    const { headers } = send.mock.calls[0][0];
+    const url = template.mock.calls[0][0].unsubscribeUrl as string;
+    expect(url).toMatch(/^http:\/\/localhost:3000\/api\/auth\/nudge\/unsubscribe\?t=/);
+    expect(headers).toEqual({
+      "List-Unsubscribe": `<${url}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    });
+    const token = new URL(url).searchParams.get("t") as string;
+    expect(await verifyUnsubscribe("s", token)).toEqual({ userId: id, scope: "run-mkt" });
+
+    const other = await makeUser();
+    const tx = vi.fn(tpl);
+    await run([seqFor("run-tx", [other], { category: "transactional", template: tx })], send);
+    expect(send.mock.calls[1][0].headers).toEqual({});
+    expect(tx.mock.calls[0][0].unsubscribeUrl).toBeUndefined();
+  });
+  it('a stillEligible that throws for one user skips that user with "error" and still sends to the others', async () => {
+    const [bad, good, bad2] = [await makeUser(), await makeUser(), await makeUser()];
+    const send = okSend();
+    const seq = sequence("run-elig-throws", {
+      candidates: async () => [bad, good, bad2].map((userId) => ({ userId, anchor: ANCHOR })),
+      steps: [step("5d", { template: tpl })],
+      stillEligible: ({ userId }) => {
+        if (userId !== good) throw new Error("boom");
+        return true;
+      },
+      mode: "live",
+    });
+    const report = await run([seq], send);
+    expect(report.perSequence["run-elig-throws"]).toEqual({ sent: 1, dryRun: 0, failed: 0, skipped: { error: 2 } });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].to).toBe(await emailOf(good));
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      `[better-nudge] sequence run-elig-throws: a stop condition or stillEligible threw for user ${bad}: boom`,
+    );
+  });
+
+  it("a candidates() that throws marks that sequence with error and the next sequence still sends", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const broken = sequence("run-cand-throws", {
+      candidates: async () => {
+        throw new Error("crm down");
+      },
+      steps: [step("5d", { template: tpl })],
+      mode: "live",
+    });
+    const report = await run([broken, seqFor("run-cand-next", [id])], send);
+    expect(report.perSequence["run-cand-throws"]).toEqual({
+      sent: 0,
+      dryRun: 0,
+      failed: 0,
+      skipped: {},
+      error: "crm down",
+    });
+    expect(report.perSequence["run-cand-next"].sent).toBe(1);
+    expect(error).toHaveBeenCalledWith("[better-nudge] sequence run-cand-throws failed: crm down");
+  });
+
+  it("a finishSend DB failure in one sequence does not stop the next sequence", async () => {
+    const [a, b] = [await makeUser(), await makeUser()];
+    const send = okSend();
+    const flaky: Store = {
+      ...store,
+      finishSend: async (key, patch) => {
+        if (key.includes(":run-finish-a:")) throw new Error("db write failed");
+        return store.finishSend(key, patch);
+      },
+    };
+    const report = await run([seqFor("run-finish-a", [a]), seqFor("run-finish-b", [b])], send, {}, NOW, flaky);
+    expect(report.perSequence["run-finish-a"].error).toBe("db write failed");
+    expect(report.perSequence["run-finish-b"].sent).toBe(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await store.findSend(liveKey("run-finish-a", a))).toMatchObject({ status: "claimed" });
+
+    const again = await run([seqFor("run-finish-a", [a])], send, {}, later(HOUR));
+    expect(again.perSequence["run-finish-a"].skipped).toEqual({ already_sent: 1 });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("the report line is emitted even when a sequence fails", async () => {
+    const broken = sequence("run-report-fails", {
+      candidates: async () => {
+        throw new Error("nope");
+      },
+      steps: [step("5d", { template: tpl })],
+      mode: "live",
+    });
+    const report = await run([broken], okSend());
+    expect(info).toHaveBeenCalledTimes(1);
+    const line = JSON.parse(info.mock.calls[0][0] as string);
+    expect(line).toEqual({ nudge: "run", ...report });
+    expect(line.perSequence["run-report-fails"].error).toBe("nope");
+  });
+});
