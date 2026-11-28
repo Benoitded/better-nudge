@@ -1,0 +1,106 @@
+import { APIError, createAuthEndpoint, sessionMiddleware } from "better-auth/api";
+import { track } from "../activity";
+import { backfill, createStore } from "../store";
+
+// zod is Better Auth's own dependency and is not resolvable from here, so bodies are checked by hand.
+const bad = (message: string) => new APIError("BAD_REQUEST", { message });
+const obj = (v: unknown, name: string): Record<string, unknown> | undefined => {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "object" || Array.isArray(v)) throw bad(`${name} must be an object`);
+  return v as Record<string, unknown>;
+};
+const date = (v: unknown, name: string): Date => {
+  const d = new Date(v as string | Date);
+  if (typeof v !== "string" && !(v instanceof Date)) throw bad(`${name} must be a date`);
+  if (Number.isNaN(d.getTime())) throw bad(`${name} must be a date`);
+  return d;
+};
+const need = (v: unknown, name: string): string => {
+  if (typeof v !== "string" || !v) throw bad(`${name} is required`);
+  return v;
+};
+
+// Events the plugin records itself; a browser must not be able to forge them.
+const OWN_EVENTS = new Set(["login", "email_verified"]);
+
+/**
+ * Wraps a track call so a refused event becomes a 400 instead of a 500.
+ * @param run - The call.
+ */
+async function refuse400(run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (err) {
+    throw bad(err instanceof Error ? err.message : "invalid request");
+  }
+}
+
+/**
+ * The three activity endpoints. The two server ones have no URL: only `auth.api.*` reaches them.
+ * @returns The endpoints, keyed as they appear on `auth.api`.
+ */
+export function trackEndpoints() {
+  return {
+    nudgeTrack: createAuthEndpoint.serverOnly(
+      {
+        method: "POST",
+        metadata: { $Infer: { body: {} as { userId: string; event: string; data?: Record<string, unknown> } } },
+      },
+      async (ctx) => {
+        const body = (ctx.body ?? {}) as Record<string, unknown>;
+        const userId = need(body.userId, "userId");
+        const event = need(body.event, "event");
+        const data = obj(body.data, "data");
+        await refuse400(() => track(createStore(ctx.context.adapter), userId, event, data));
+        return { ok: true as const };
+      },
+    ),
+
+    nudgeTrackSelf: createAuthEndpoint(
+      "/nudge/track",
+      {
+        method: "POST",
+        use: [sessionMiddleware],
+        metadata: { $Infer: { body: {} as { event: string; data?: Record<string, unknown> } } },
+      },
+      async (ctx) => {
+        const body = (ctx.body ?? {}) as Record<string, unknown>;
+        const event = need(body.event, "event");
+        if (OWN_EVENTS.has(event)) throw bad(`${event} is recorded by the server`);
+        const data = obj(body.data, "data");
+        await refuse400(() => track(createStore(ctx.context.adapter), ctx.context.session.user.id, event, data));
+        return { ok: true as const };
+      },
+    ),
+
+    nudgeBackfill: createAuthEndpoint.serverOnly(
+      {
+        method: "POST",
+        metadata: {
+          $Infer: {
+            body: {} as {
+              event: string;
+              rows: Array<{ userId: string; firstAt: string | Date; lastAt: string | Date; count?: number }>;
+            },
+          },
+        },
+      },
+      async (ctx) => {
+        const body = (ctx.body ?? {}) as Record<string, unknown>;
+        const event = need(body.event, "event");
+        if (!Array.isArray(body.rows)) throw bad("rows must be an array");
+        const rows = body.rows.map((r: Record<string, unknown>) => ({
+          userId: need(r.userId, "userId"),
+          firstAt: date(r.firstAt, "firstAt"),
+          lastAt: date(r.lastAt, "lastAt"),
+          count: typeof r.count === "number" ? r.count : undefined,
+        }));
+        let written = 0;
+        await refuse400(async () => {
+          written = await backfill(createStore(ctx.context.adapter), event, rows);
+        });
+        return { written };
+      },
+    ),
+  };
+}

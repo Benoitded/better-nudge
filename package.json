@@ -1,0 +1,49 @@
+{
+  "name": "better-nudge",
+  "version": "0.1.0",
+  "description": "Reconciliation-based reminder emails for Better Auth",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check ."
+  },
+  "peerDependencies": {
+    "@react-email/render": "*",
+    "better-auth": ">=1.7.0 <2",
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "@react-email/render": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@electric-sql/pglite": "^0.5.17",
+    "@types/node": "^26.6.11",
+    "better-auth": "1.7.7",
+    "kysely": "0.29.9",
+    "kysely-pglite-dialect": "1.4.0",
+    "tsdown": "^0.23.7",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

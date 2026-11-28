@@ -1,0 +1,258 @@
+import type { DBAdapter } from "better-auth/types";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { on, sequence, step } from "../src/define";
+import { type Activity, backfill, createStore, type NewSend, type Store } from "../src/store";
+import type { NudgeOptions } from "../src/types";
+import { makePgAuth } from "./helpers/pgAuth";
+
+const options: NudgeOptions = {
+  secret: "s",
+  from: "test@example.com",
+  send: async () => {},
+  sequences: [
+    sequence("a", { start: on("signup"), steps: [step("1d", { template: () => ({ subject: "s", text: "t" }) })] }),
+  ],
+};
+
+let adapter: DBAdapter;
+let store: Store;
+let close: () => Promise<void>;
+let n = 0;
+
+beforeAll(async () => {
+  const pg = await makePgAuth(options);
+  adapter = pg.adapter;
+  close = pg.close;
+  store = createStore(adapter);
+});
+afterAll(() => close());
+
+async function makeUser(createdAt = new Date()): Promise<string> {
+  n++;
+  const user = await adapter.create<{ id: string }>({
+    model: "user",
+    data: { name: `u${n}`, email: `u${n}@example.com`, emailVerified: false, createdAt, updatedAt: createdAt },
+  });
+  return user.id;
+}
+
+/** Creates `count` users, each tracking `event` once at `at(i)`. */
+async function trackMany(count: number, event: string, at: (i: number) => Date): Promise<void> {
+  for (let chunk = 0; chunk < count; chunk += 100) {
+    await Promise.all(
+      Array.from({ length: Math.min(100, count - chunk) }, async (_, i) => {
+        await store.upsertActivity(await makeUser(), event, at(chunk + i));
+      }),
+    );
+  }
+}
+
+/** Reads every lastAt page of `event` in [from, to] by following the key cursor, 500 rows a page. */
+async function pageActivity(event: string, from: Date, to: Date): Promise<Activity[][]> {
+  const pages: Activity[][] = [];
+  let after: string | null = null;
+  for (;;) {
+    const page = await store.listActivity(event, "lastAt", from, to, after, 500);
+    if (page.length === 0) return pages;
+    pages.push(page);
+    after = page[page.length - 1].key;
+  }
+}
+
+function newSend(userId: string, key: string, patch: Partial<NewSend> = {}): NewSend {
+  return {
+    key,
+    userId,
+    sequence: "a",
+    step: 0,
+    anchor: new Date("2026-01-01T00:00:00Z"),
+    mode: "live",
+    category: "marketing",
+    status: "claimed",
+    to: "x@example.com",
+    subject: "s",
+    ...patch,
+  };
+}
+
+describe("pglite", () => {
+  it("pglite enforces unique key", async () => {
+    const userId = await makeUser();
+    const data = { key: `dup:${userId}`, userId, scope: "all", createdAt: new Date() };
+    await adapter.create({ model: "nudgeUnsubscribe", data });
+    await expect(adapter.create({ model: "nudgeUnsubscribe", data })).rejects.toThrow();
+  });
+});
+
+describe("activity", () => {
+  it("upsertActivity twice keeps firstAt, moves lastAt, count 2, lastData from second call", async () => {
+    const userId = await makeUser();
+    const t1 = new Date("2026-01-01T00:00:00Z");
+    const t2 = new Date("2026-01-02T00:00:00Z");
+    await store.upsertActivity(userId, "search", t1, { city: "Paris" });
+    await store.upsertActivity(userId, "search", t2, { city: "Suresnes" });
+    const a = await store.getActivity(userId, "search");
+    expect(a?.firstAt).toEqual(t1);
+    expect(a?.lastAt).toEqual(t2);
+    expect(a?.count).toBe(2);
+    expect(a?.lastData).toEqual({ city: "Suresnes" });
+  });
+
+  it("upsertActivity concurrently (Promise.all of 5) ends with count 5 and one row", async () => {
+    const userId = await makeUser();
+    await Promise.all(Array.from({ length: 5 }, () => store.upsertActivity(userId, "race", new Date())));
+    expect((await store.getActivity(userId, "race"))?.count).toBe(5);
+    expect(await adapter.count({ model: "nudgeActivity", where: [{ field: "userId", value: userId }] })).toBe(1);
+  });
+
+  it('backfill keeps the earliest firstAt and the latest lastAt; backfill("signup") throws', async () => {
+    const userId = await makeUser();
+    const d = (day: number) => new Date(`2026-01-${String(day).padStart(2, "0")}T00:00:00Z`);
+    await store.upsertActivity(userId, "analyse", d(10));
+    const written = await backfill(store, "analyse", [{ userId, firstAt: d(5), lastAt: d(8), count: 3 }]);
+    expect(written).toBe(1);
+    let a = await store.getActivity(userId, "analyse");
+    expect(a?.firstAt).toEqual(d(5));
+    expect(a?.lastAt).toEqual(d(10));
+    expect(a?.count).toBe(3);
+    await backfill(store, "analyse", [{ userId, firstAt: d(7), lastAt: d(20) }]);
+    a = await store.getActivity(userId, "analyse");
+    expect(a?.firstAt).toEqual(d(5));
+    expect(a?.lastAt).toEqual(d(20));
+    await expect(backfill(store, "signup", [{ userId, firstAt: d(1), lastAt: d(1) }])).rejects.toThrow();
+  });
+
+  it("listActivity pages: 1200 rows, pages of 500 return 500/500/200 via the cursor", async () => {
+    const base = Date.parse("2025-01-01T00:00:00Z");
+    await trackMany(1200, "page", (i) => new Date(base + i * 60_000));
+    const pages = await pageActivity("page", new Date(base), new Date(base + 2000 * 60_000));
+    expect(pages.map((p) => p.length)).toEqual([500, 500, 200]);
+    const keys = pages.flat().map((a) => a.key);
+    expect(keys).toEqual([...keys].sort());
+    expect(new Set(keys).size).toBe(1200);
+  });
+
+  it("listActivity returns 1200 rows with an identical lastAt exactly once across pages", async () => {
+    const at = new Date("2025-06-01T00:00:00Z");
+    await trackMany(1200, "tie", () => at);
+    const rows = (await pageActivity("tie", at, at)).flat();
+    expect(rows).toHaveLength(1200);
+    expect(new Set(rows.map((a) => a.key)).size).toBe(1200);
+  });
+});
+
+describe("sends", () => {
+  it("claimSend returns true then false for the same key; Promise.all of 5 claims → exactly one true", async () => {
+    const userId = await makeUser();
+    expect(await store.claimSend(newSend(userId, `k1:${userId}`))).toBe(true);
+    expect(await store.claimSend(newSend(userId, `k1:${userId}`))).toBe(false);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => store.claimSend(newSend(userId, `k2:${userId}`))),
+    );
+    expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  it("claimSend reclaims a failed retryable row until attempts reaches 3", async () => {
+    const userId = await makeUser();
+    const key = `retry:${userId}`;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      expect(await store.claimSend(newSend(userId, key))).toBe(true);
+      expect((await store.findSend(key))?.attempts).toBe(attempt);
+      await store.finishSend(key, { status: "failed", error: "boom" });
+    }
+    expect(await store.claimSend(newSend(userId, key))).toBe(false);
+  });
+
+  it("claimSend reclaims concurrently once: Promise.all of 5 on a failed key → exactly one true, attempts 2", async () => {
+    const userId = await makeUser();
+    const key = `race-retry:${userId}`;
+    await store.claimSend(newSend(userId, key));
+    await store.finishSend(key, { status: "failed", retryable: true, error: "boom" });
+    const results = await Promise.all(Array.from({ length: 5 }, () => store.claimSend(newSend(userId, key))));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await store.findSend(key)).toMatchObject({ status: "claimed", attempts: 2 });
+  });
+
+  it("claimSend never reclaims a failed row with retryable false, nor a claimed row", async () => {
+    const userId = await makeUser();
+    await store.claimSend(newSend(userId, `nr:${userId}`));
+    await store.finishSend(`nr:${userId}`, { status: "failed", retryable: false, error: "send timed out" });
+    expect(await store.claimSend(newSend(userId, `nr:${userId}`))).toBe(false);
+    await store.claimSend(newSend(userId, `cl:${userId}`));
+    expect(await store.claimSend(newSend(userId, `cl:${userId}`))).toBe(false);
+    expect((await store.findSend(`cl:${userId}`))?.attempts).toBe(1);
+  });
+
+  it("countMarketingSentSince ignores transactional, dry_run and rows older than since", async () => {
+    const userId = await makeUser();
+    const since = new Date("2026-06-01T00:00:00Z");
+    const rows: Array<[string, Partial<NewSend>, Date]> = [
+      ["m1", {}, new Date("2026-06-02T00:00:00Z")],
+      ["m2", {}, new Date("2026-06-03T00:00:00Z")],
+      ["old", {}, new Date("2026-05-01T00:00:00Z")],
+      ["tx", { category: "transactional" }, new Date("2026-06-02T00:00:00Z")],
+      ["dry", { mode: "dry_run", status: "dry_run" }, new Date("2026-06-02T00:00:00Z")],
+    ];
+    for (const [name, patch, sentAt] of rows) {
+      const key = `${name}:${userId}`;
+      await store.claimSend(newSend(userId, key, patch));
+      await store.finishSend(key, { status: patch.status === "dry_run" ? "dry_run" : "sent", sentAt });
+    }
+    expect(await store.countMarketingSentSince(userId, since)).toBe(2);
+  });
+
+  it("listSends filters and counts, countSends counts since a date", async () => {
+    const userId = await makeUser();
+    await store.claimSend(newSend(userId, `ls1:${userId}`, { sequence: "ls", to: "ls@example.com" }));
+    await store.claimSend(newSend(userId, `ls2:${userId}`, { sequence: "ls" }));
+    await store.finishSend(`ls2:${userId}`, { status: "sent", sentAt: new Date() });
+    const all = await store.listSends({ sequence: "ls", offset: 0, limit: 10 });
+    expect(all.total).toBe(2);
+    expect(all.rows).toHaveLength(2);
+    const sent = await store.listSends({ sequence: "ls", status: "sent", offset: 0, limit: 10 });
+    expect(sent.rows.map((r) => r.key)).toEqual([`ls2:${userId}`]);
+    const to = await store.listSends({ to: "ls@example.com", offset: 0, limit: 10 });
+    expect(to.rows.map((r) => r.key)).toEqual([`ls1:${userId}`]);
+    expect(await store.countSends("ls", "sent", new Date(Date.now() - 60_000))).toBe(1);
+    expect(await store.countSends("ls", "sent", new Date(Date.now() + 60_000))).toBe(0);
+  });
+});
+
+describe("settings and unsubscribes", () => {
+  it("getModes returns only sequences with a setting; setMode overwrites", async () => {
+    expect(await store.getModes()).toEqual({});
+    await store.setMode("a", "live", "admin1");
+    await store.setMode("a", "off", "admin2");
+    expect(await store.getModes()).toEqual({ a: "off" });
+  });
+
+  it('unsubscribe all blocks every sequence; unsubscribe "a" blocks a only; calling twice does not throw', async () => {
+    const u1 = await makeUser();
+    const u2 = await makeUser();
+    await store.unsubscribe(u1, "all");
+    await store.unsubscribe(u1, "all");
+    expect(await store.isUnsubscribed(u1, "a")).toBe(true);
+    expect(await store.isUnsubscribed(u1, "b")).toBe(true);
+    await store.unsubscribe(u2, "a");
+    await store.unsubscribe(u2, "a");
+    expect(await store.isUnsubscribed(u2, "a")).toBe(true);
+    expect(await store.isUnsubscribed(u2, "b")).toBe(false);
+  });
+});
+
+describe("users", () => {
+  it("getUser and listUsersCreated map banned and role to null without the admin plugin", async () => {
+    const createdAt = new Date("2020-03-01T00:00:00Z");
+    const id = await makeUser(createdAt);
+    const user = await store.getUser(id);
+    expect(user).toMatchObject({ id, createdAt, banned: null, role: null });
+    expect(user?.email).toMatch(/@example\.com$/);
+    const second = await makeUser(createdAt);
+    const window = [new Date("2020-02-01"), new Date("2020-04-01")] as const;
+    const first = await store.listUsersCreated(...window, null, 1);
+    const next = await store.listUsersCreated(...window, first[0].id, 1);
+    expect([...first, ...next].map((u) => u.id).sort()).toEqual([id, second].sort());
+    expect(await store.listUsersCreated(...window, next[0].id, 1)).toEqual([]);
+    expect(await store.getUser("missing")).toBeNull();
+  });
+});
