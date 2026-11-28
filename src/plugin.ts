@@ -1,8 +1,9 @@
 import { mergeSchema } from "better-auth/db";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { track } from "./activity";
-import { NAME_RE, ValidationError, validateSequences } from "./define";
+import { NAME_RE, ValidationError, validateRetention, validateSendWindow, validateSequences } from "./define";
 import { adminEndpoints } from "./endpoints/admin";
+import { preferencesEndpoints } from "./endpoints/preferences";
 import { runEndpoints } from "./endpoints/run";
 import { trackEndpoints } from "./endpoints/track";
 import { unsubscribeEndpoints } from "./endpoints/unsubscribe";
@@ -30,6 +31,8 @@ export function nudge(options: NudgeOptions) {
     if (RESERVED_EVENTS.has(e)) throw new ValidationError(`clientEvents cannot contain reserved event ${e}`);
   }
   validateSequences(options.sequences);
+  validateSendWindow(options);
+  validateRetention(options);
   return {
     id: "nudge",
     // mergeSchema writes into the object it gets: clone, so two instances never share renamed tables.
@@ -40,6 +43,7 @@ export function nudge(options: NudgeOptions) {
       ...unsubscribeEndpoints(options),
       ...runEndpoints(options),
       ...adminEndpoints(options),
+      ...preferencesEndpoints(options),
     },
     init(ctx) {
       // Better Auth runs `after` hooks once the surrounding transaction has committed, and the store

@@ -66,13 +66,15 @@ export function unsubscribeEndpoints(options: NudgeOptions) {
         const body = (ctx.body ?? {}) as Record<string, unknown>;
         // A mail client's one-click (RFC 8058) cannot ask which list: it unsubscribes from all marketing.
         // The page sends the token's sequence, or "all" when its checkbox is ticked.
-        const scope = body["List-Unsubscribe"] === "One-Click" || body.scope === "all" ? "all" : token.scope;
+        const oneClick = body["List-Unsubscribe"] === "One-Click";
+        const scope = oneClick || body.scope === "all" ? "all" : token.scope;
         // A deleted user has nothing left to send to (and the foreign key would refuse the row).
         const user = await ctx.context.adapter.findOne({
           model: "user",
           where: [{ field: "id", value: token.userId }],
         });
-        if (user) await createStore(ctx.context.adapter).unsubscribe(token.userId, scope);
+        if (user)
+          await createStore(ctx.context.adapter).unsubscribe(token.userId, scope, oneClick ? "one_click" : "user");
         return page(200, "You are unsubscribed.");
       },
     ),

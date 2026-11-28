@@ -66,6 +66,9 @@ describe("unsubscribe endpoints", () => {
     expect(await res.text()).toContain("You are unsubscribed");
     expect(await store().isUnsubscribed(u1, "a")).toBe(true);
     expect(await store().isUnsubscribed(u1, "b")).toBe(true);
+    expect(await store().listUnsubscribes(u1)).toEqual([
+      { scope: "all", reason: "one_click", createdAt: expect.any(Date) },
+    ]);
   });
 
   it("the page's form without the checkbox unsubscribes from the token's sequence only", async () => {
@@ -75,6 +78,7 @@ describe("unsubscribe endpoints", () => {
     expect(res.status).toBe(200);
     expect(await store().isUnsubscribed(u7, "a")).toBe(true);
     expect(await store().isUnsubscribed(u7, "b")).toBe(false);
+    expect(await store().listUnsubscribes(u7)).toEqual([{ scope: "a", reason: "user", createdAt: expect.any(Date) }]);
   });
 
   it("a browser form submit with a session cookie and a same-origin Origin succeeds", async () => {

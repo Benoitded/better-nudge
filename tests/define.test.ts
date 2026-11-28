@@ -62,6 +62,7 @@ describe("define", () => {
     ).toThrow("duplicate sequence id: a");
     expect(bad({ start: on("x"), steps: [s1] }, "Bad:Id")).toThrow("invalid sequence id: Bad:Id");
     expect(bad({ start: on("x"), steps: [s1] }, "all")).toThrow('"all" is reserved');
+    expect(bad({ start: on("x"), steps: [s1] }, "suppressed")).toThrow('"suppressed" is reserved');
     expect(bad({ start: on("Search!"), steps: [s1] })).toThrow("invalid event name: Search!");
     expect(bad({ start: on("x"), steps: [s1], stopWhen: on("a:b") })).toThrow("invalid event name: a:b");
     expect(bad({ start: last("signup"), steps: [s1] })).toThrow("signup can only be used with on()");

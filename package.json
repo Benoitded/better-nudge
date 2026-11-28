@@ -47,6 +47,10 @@
       "types": "./dist/react/index.d.mts",
       "import": "./dist/react/index.mjs"
     },
+    "./providers": {
+      "types": "./dist/providers/index.d.mts",
+      "import": "./dist/providers/index.mjs"
+    },
     "./react/styles.css": "./dist/react/styles.css",
     "./package.json": "./package.json"
   },

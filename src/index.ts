@@ -15,6 +15,7 @@ export type {
   OutgoingEmail,
   Plan,
   PlanRow,
+  Preferences,
   RunReport,
   SendContext,
   SendStatus,
@@ -26,4 +27,5 @@ export type {
   Template,
   TemplateContext,
   Trigger,
+  UserRecord,
 } from "./types";

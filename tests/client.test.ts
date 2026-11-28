@@ -12,6 +12,8 @@ describe("nudgeClient", () => {
       "/nudge/admin/sequences": "GET",
       "/nudge/admin/plan": "GET",
       "/nudge/admin/sends": "GET",
+      "/nudge/admin/user": "GET",
+      "/nudge/preferences": "GET",
     });
   });
 
@@ -25,5 +27,19 @@ describe("nudgeClient", () => {
     expectTypeOf(client.nudge.admin.preview).toBeFunction();
     expectTypeOf(client.nudge.admin.testSend).toBeFunction();
     expectTypeOf(client.nudge.track).parameter(0).toHaveProperty("event");
+    expectTypeOf(client.nudge.preferences).toBeFunction();
+    expectTypeOf(client.nudge.preferences.update).toBeFunction();
+    expectTypeOf(client.nudge.preferences.update).parameter(0).toHaveProperty("subscribed");
+    expectTypeOf(client.nudge.admin.user).toBeFunction();
+    expectTypeOf(client.nudge.admin.unsubscribe).parameter(0).toHaveProperty("scope");
+    // The email token rides in the query, on both calls (typed only, never sent).
+    const _read = () => client.nudge.preferences({ query: { t: "token" } });
+    const _write = () =>
+      client.nudge.preferences.update({ scope: "all", subscribed: false }, { query: { t: "token" } });
+    expectTypeOf(_read).toBeFunction();
+    expectTypeOf(_write).toBeFunction();
+    // The server-only routes stay off the client.
+    expectTypeOf(client.nudge).not.toHaveProperty("suppress");
+    expectTypeOf(client.nudge).not.toHaveProperty("exportUser");
   });
 });

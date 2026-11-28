@@ -2,19 +2,17 @@ import { createAuthEndpoint, createAuthMiddleware, sessionMiddleware } from "bet
 import type { DBAdapter } from "better-auth/types";
 import { planNudges } from "../engine/run";
 import { renderTemplate, withTimeout } from "../render";
-import { createStore } from "../store";
+import { createStore, stuckBefore } from "../store";
 import type { Mode, NudgeOptions, NudgeUser, SendStatus } from "../types";
 import { signUnsubscribe, unsubscribeUrl } from "../unsubscribe";
-import { refuse, resolveRequest } from "./shared";
+import { userRecord } from "./preferences";
+import { refuse, resolveRequest, text } from "./shared";
 
 const MODES: Mode[] = ["off", "dry_run", "live"];
 const STATUSES: SendStatus[] = ["claimed", "sent", "failed", "dry_run"];
 const DAY_MS = 86_400_000;
+const ADMIN_SENDS = 100;
 
-const text = (v: unknown, name: string) => {
-  if (typeof v !== "string" || !v) throw refuse("BAD_REQUEST", `${name} is required`);
-  return v;
-};
 const int = (v: unknown, fallback: number, min: number, max: number) => {
   const n = Number.parseInt(String(v ?? ""), 10);
   return Number.isNaN(n) ? fallback : Math.min(max, Math.max(min, n));
@@ -155,13 +153,58 @@ export function adminEndpoints(options: NudgeOptions) {
       async (ctx) => {
         const q = (ctx.query ?? {}) as Record<string, string | undefined>;
         if (q.status && !STATUSES.includes(q.status as SendStatus)) throw refuse("BAD_REQUEST", "invalid status");
-        return createStore(ctx.context.adapter).listSends({
+        const { rows, total } = await createStore(ctx.context.adapter).listSends({
           sequence: q.sequence || undefined,
           status: (q.status || undefined) as SendStatus | undefined,
           to: q.to || undefined,
           offset: int(q.offset, 0, 0, Number.MAX_SAFE_INTEGER),
           limit: int(q.limit, 50, 1, 200),
         });
+        const before = stuckBefore(new Date(), resolveRequest(options, ctx).sendTimeoutMs);
+        return {
+          rows: rows.map((r) => ({ ...r, stuck: r.status === "claimed" && new Date(r.createdAt) < before })),
+          total,
+        };
+      },
+    ),
+
+    nudgeAdminUser: createAuthEndpoint(
+      "/nudge/admin/user",
+      { method: "GET", ...guard, metadata: { $Infer: { query: {} as { email?: string; userId?: string } } } },
+      async (ctx) => {
+        const q = (ctx.query ?? {}) as Record<string, string | undefined>;
+        if (!q.email && !q.userId) throw refuse("BAD_REQUEST", "email or userId is required");
+        const store = createStore(ctx.context.adapter);
+        const user = q.userId ? await store.getUser(q.userId) : await store.findUserByEmail(q.email as string);
+        if (!user) throw refuse("NOT_FOUND", "user not found");
+        return userRecord(store, user, ADMIN_SENDS);
+      },
+    ),
+
+    nudgeAdminUnsubscribe: createAuthEndpoint(
+      "/nudge/admin/unsubscribe",
+      {
+        method: "POST",
+        ...guard,
+        metadata: {
+          $Infer: { body: {} as { userId: string; scope: string; subscribed: boolean; reason?: string } },
+        },
+      },
+      async (ctx) => {
+        const body = (ctx.body ?? {}) as Record<string, unknown>;
+        const userId = text(body.userId, "userId");
+        // The admin may also act on transactional or off sequences, and set or lift "suppressed".
+        const scope = body.scope;
+        if (scope !== "all" && scope !== "suppressed" && !options.sequences.some((s) => s.id === scope))
+          throw refuse("BAD_REQUEST", "unknown scope");
+        if (typeof body.subscribed !== "boolean") throw refuse("BAD_REQUEST", "subscribed must be a boolean");
+        if (body.reason !== undefined && typeof body.reason !== "string")
+          throw refuse("BAD_REQUEST", "reason must be a string");
+        const store = createStore(ctx.context.adapter);
+        if (!(await store.getUser(userId))) throw refuse("NOT_FOUND", "user not found");
+        if (body.subscribed) await store.resubscribe(userId, scope as string);
+        else await store.unsubscribe(userId, scope as string, (body.reason as string | undefined) || "admin");
+        return { ok: true as const };
       },
     ),
 

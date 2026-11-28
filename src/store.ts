@@ -46,8 +46,19 @@ export interface SendPatch {
 export type Store = ReturnType<typeof createStore>;
 
 export const MAX_ATTEMPTS = 3;
+const BATCH = 500;
 // Sequences come from the config and are few; this only beats the adapter's default limit of 100.
 const MAX_SETTINGS = 1000;
+/** The nudgeSetting row of the run lock; NAME_RE keeps a real sequence id from ever taking it. */
+const LOCK = "$lock";
+
+/**
+ * Claimed rows created before this date are stuck: their run died or lost track of them in the middle of a send.
+ * @param now - The current time.
+ * @param sendTimeoutMs - The send time limit.
+ * @returns The date.
+ */
+export const stuckBefore = (now: Date, sendTimeoutMs: number) => new Date(now.getTime() - 2 * sendTimeoutMs - 60_000);
 
 const eq = (field: string, value: Where["value"]): Where => ({ field, value });
 const activityKey = (userId: string, event: string) => `${userId}:${event}`;
@@ -97,6 +108,39 @@ export function createStore(adapter: DBAdapter) {
 
   const findSend = (key: string) => adapter.findOne<SendRow>({ model: "nudgeSend", where: [eq("key", key)] });
 
+  /**
+   * The rows whose `field` is one of `values`, 500 values per `in` query, each chunk read by keyset pages on `by`.
+   * @param by - A unique field to page on; when it is `field` itself, one query per chunk is enough.
+   */
+  const findIn = async <T extends Record<string, unknown>>(
+    model: string,
+    field: string,
+    values: string[],
+    by: string,
+  ) => {
+    const out: T[] = [];
+    const unique = [...new Set(values)];
+    for (let i = 0; i < unique.length; i += BATCH) {
+      const chunk = unique.slice(i, i + BATCH);
+      let after: unknown = null;
+      for (;;) {
+        const page: T[] = await adapter.findMany<T>({
+          model,
+          where: [
+            { field, operator: "in", value: chunk },
+            ...(after === null ? [] : [{ field: by, operator: "gt", value: after as string } as const]),
+          ],
+          sortBy: { field: by, direction: "asc" },
+          limit: BATCH,
+        });
+        out.push(...page);
+        if (page.length < BATCH || field === by) break;
+        after = page[page.length - 1][by];
+      }
+    }
+    return out;
+  };
+
   const reclaim = async (key: string): Promise<boolean> => {
     const row = await findSend(key);
     if (row?.status !== "failed" || !row.retryable || row.attempts >= MAX_ATTEMPTS) return false;
@@ -104,7 +148,8 @@ export function createStore(adapter: DBAdapter) {
     const changed = await adapter.updateMany({
       model: "nudgeSend",
       where: [eq("key", key), eq("status", "failed"), eq("retryable", true), eq("attempts", row.attempts)],
-      update: { status: "claimed", attempts: row.attempts + 1, error: null },
+      // createdAt restarts so the stuck clock times this attempt, not the first one.
+      update: { status: "claimed", attempts: row.attempts + 1, error: null, createdAt: new Date() },
     });
     return changed > 0;
   };
@@ -213,7 +258,19 @@ export function createStore(adapter: DBAdapter) {
       return toUser(await adapter.findOne<Record<string, unknown>>({ model: "user", where: [eq("id", id)] }));
     },
 
+    /** The users with these ids, by id; unknown ids are left out. */
+    async getUsers(ids: string[]): Promise<Map<string, NudgeUser>> {
+      const rows = await findIn<Record<string, unknown>>("user", "id", ids, "id");
+      return new Map(rows.map((r) => [r.id as string, toUser(r) as NudgeUser]));
+    },
+
     findSend,
+
+    /** The send rows with these keys, by key; keys with no row are left out. */
+    async findSends(keys: string[]): Promise<Map<string, SendRow>> {
+      const rows = await findIn<SendRow & Record<string, unknown>>("nudgeSend", "key", keys, "key");
+      return new Map(rows.map((r) => [r.key, r]));
+    },
 
     /**
      * Claims a send key: "claimed", or "taken" when the key exists, unless the row failed with a retryable error
@@ -286,6 +343,7 @@ export function createStore(adapter: DBAdapter) {
     async getModes(): Promise<Record<string, Mode>> {
       const rows = await adapter.findMany<{ sequence: string; mode: Mode }>({
         model: "nudgeSetting",
+        where: [{ field: "sequence", operator: "ne", value: LOCK }],
         limit: MAX_SETTINGS,
       });
       return Object.fromEntries(rows.map((r) => [r.sequence, r.mode]));
@@ -299,6 +357,58 @@ export function createStore(adapter: DBAdapter) {
       await createOr(() => adapter.create({ model: "nudgeSetting", data: { sequence, ...update } }), overwrite);
     },
 
+    /**
+     * Takes the run lock: a create on the unique sequence "$lock"; when it exists and is older than staleMs, an
+     * update conditioned on the previous holder, then a read to confirm (of two takeovers, only one matches).
+     * @param runId - This run's id, stored in updatedBy.
+     * @param now - The run time, stored in updatedAt.
+     * @param staleMs - Age after which the holder is presumed dead.
+     * @returns True when this run holds the lock.
+     */
+    async acquireLock(runId: string, now: Date, staleMs: number): Promise<boolean> {
+      const where = [eq("sequence", LOCK)];
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await adapter.create({
+            model: "nudgeSetting",
+            data: { sequence: LOCK, mode: "off", updatedAt: now, updatedBy: runId },
+          });
+          return true;
+        } catch (err) {
+          const held = await adapter.findOne<{ updatedAt: Date; updatedBy: string }>({ model: "nudgeSetting", where });
+          // Released between the create and the read: try the create once more.
+          if (!held && attempt === 0) continue;
+          if (!held) throw err;
+          if (now.getTime() - new Date(held.updatedAt).getTime() <= staleMs) return false;
+          await adapter.updateMany({
+            model: "nudgeSetting",
+            where: [...where, eq("updatedBy", held.updatedBy)],
+            update: { updatedBy: runId, updatedAt: now },
+          });
+          const after = await adapter.findOne<{ updatedBy: string }>({ model: "nudgeSetting", where });
+          return after?.updatedBy === runId;
+        }
+      }
+    },
+
+    /** Frees the run lock, only if this run still holds it. */
+    async releaseLock(runId: string): Promise<void> {
+      await adapter.deleteMany({ model: "nudgeSetting", where: [eq("sequence", LOCK), eq("updatedBy", runId)] });
+    },
+
+    /** The claimed rows created before a date (see stuckBefore). */
+    countStuck(before: Date) {
+      return adapter.count({
+        model: "nudgeSend",
+        where: [eq("status", "claimed"), { field: "createdAt", operator: "lt", value: before }],
+      });
+    },
+
+    /** Deletes the send rows created before a date. */
+    purgeSends(before: Date): Promise<number> {
+      return adapter.deleteMany({ model: "nudgeSend", where: [{ field: "createdAt", operator: "lt", value: before }] });
+    },
+
     /** True when the user unsubscribed from everything or from this sequence. */
     async isUnsubscribed(userId: string, sequence: string): Promise<boolean> {
       const count = await adapter.count({
@@ -308,16 +418,79 @@ export function createStore(adapter: DBAdapter) {
       return count > 0;
     },
 
-    /** Idempotent: a second call for the same scope is a no-op. */
-    async unsubscribe(userId: string, scope: string): Promise<void> {
+    /** The unsubscribe scopes of these users ("all", "suppressed" or a sequence id), by user; users with none are left out. */
+    async unsubscribedScopes(userIds: string[]): Promise<Map<string, Set<string>>> {
+      const rows = await findIn<{ userId: string; scope: string }>("nudgeUnsubscribe", "userId", userIds, "key");
+      const out = new Map<string, Set<string>>();
+      for (const r of rows) out.set(r.userId, (out.get(r.userId) ?? new Set()).add(r.scope));
+      return out;
+    },
+
+    /** Idempotent: a second call for the same scope is a no-op and keeps the first reason. */
+    async unsubscribe(userId: string, scope: string, reason?: string): Promise<void> {
       const key = `${userId}:${scope}`;
       const exists = async () =>
         (await adapter.findOne({ model: "nudgeUnsubscribe", where: [eq("key", key)] })) !== null;
       if (await exists()) return;
       await createOr(
-        () => adapter.create({ model: "nudgeUnsubscribe", data: { key, userId, scope, createdAt: new Date() } }),
+        () =>
+          adapter.create({
+            model: "nudgeUnsubscribe",
+            data: { key, userId, scope, reason: reason ?? null, createdAt: new Date() },
+          }),
         exists,
       );
+    },
+
+    /** Removes an unsubscribe row; a scope with none is a no-op. */
+    async resubscribe(userId: string, scope: string): Promise<void> {
+      await adapter.deleteMany({ model: "nudgeUnsubscribe", where: [eq("key", `${userId}:${scope}`)] });
+    },
+
+    /** A user's unsubscribe rows, oldest first (a few at most: "all", "suppressed" and one per sequence). */
+    async listUnsubscribes(userId: string): Promise<Array<{ scope: string; reason: string | null; createdAt: Date }>> {
+      const rows = await adapter.findMany<{ scope: string; reason?: string | null; createdAt: Date }>({
+        model: "nudgeUnsubscribe",
+        where: [eq("userId", userId)],
+        sortBy: { field: "createdAt", direction: "asc" },
+        limit: MAX_SETTINGS,
+      });
+      return rows.map((r) => ({ scope: r.scope, reason: r.reason ?? null, createdAt: r.createdAt }));
+    },
+
+    /** A user's activity rows, one per event (events are few: the reserved ones and clientEvents). */
+    listUserActivity(userId: string) {
+      return adapter.findMany<Activity>({
+        model: "nudgeActivity",
+        where: [eq("userId", userId)],
+        sortBy: { field: "key", direction: "asc" },
+        limit: MAX_SETTINGS,
+      });
+    },
+
+    /**
+     * A user's sends, newest first.
+     * @param limit - At most this many (optional); without it every row, read by keyset pages on the key.
+     */
+    async listUserSends(userId: string, limit?: number): Promise<SendRow[]> {
+      if (limit !== undefined) {
+        return adapter.findMany<SendRow>({
+          model: "nudgeSend",
+          where: [eq("userId", userId)],
+          sortBy: { field: "createdAt", direction: "desc" },
+          limit,
+        });
+      }
+      const rows = await findIn<SendRow & Record<string, unknown>>("nudgeSend", "userId", [userId], "key");
+      return rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    },
+
+    /** The user with this email, tried as given then lowercased (Better Auth stores emails lowercased). */
+    async findUserByEmail(email: string): Promise<NudgeUser | null> {
+      const find = async (value: string) =>
+        toUser(await adapter.findOne<Record<string, unknown>>({ model: "user", where: [eq("email", value)] }));
+      const lower = email.trim().toLowerCase();
+      return (await find(email)) ?? (lower === email ? null : await find(lower));
     },
 
     /** One page of sends, newest first, with the total for the same filters. */

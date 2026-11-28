@@ -14,5 +14,7 @@ export const nudgeClient = () =>
       "/nudge/admin/sequences": "GET",
       "/nudge/admin/plan": "GET",
       "/nudge/admin/sends": "GET",
+      "/nudge/admin/user": "GET",
+      "/nudge/preferences": "GET",
     },
   }) satisfies BetterAuthClientPlugin;

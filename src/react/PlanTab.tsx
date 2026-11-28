@@ -11,6 +11,8 @@ const countLabel = (l: Labels): Record<SkipReason | "due", string> => ({
   not_eligible: l.skipNotEligible,
   no_recipient: l.skipNoRecipient,
   unstable_anchor: l.anchorUnstable,
+  suppressed: l.skipSuppressed,
+  outside_hours: l.skipOutsideHours,
   error: l.skipError,
 });
 

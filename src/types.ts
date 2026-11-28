@@ -1,5 +1,6 @@
 import type { InferOptionSchema } from "better-auth/types";
 import type { nudgeSchema } from "./schema";
+import type { Activity, SendRow } from "./store";
 
 export type Duration = `${number}${"m" | "h" | "d" | "w"}`;
 export type Category = "marketing" | "transactional";
@@ -13,6 +14,8 @@ export type SkipReason =
   | "not_eligible"
   | "no_recipient"
   | "unstable_anchor"
+  | "suppressed"
+  | "outside_hours"
   | "error";
 
 export interface NudgeUser {
@@ -73,6 +76,9 @@ export interface StepDef {
 }
 export interface SequenceDef {
   id: string;
+  /** Shown to people on the preferences page (default: the id). */
+  label?: string;
+  description?: string;
   start?: Trigger;
   /** May return the anchor as a Date, an ISO string or a timestamp; invalid rows are skipped "error". */
   candidates?: (args: { now: Date; window: { from: Date; to: Date } }) => Promise<CandidateInput[]>;
@@ -114,10 +120,30 @@ export interface NudgeOptions {
   grace?: Duration;
   dailyBudget?: number;
   maxPerRun?: number;
+  /** Past this many milliseconds a run starts no new candidate and reports `stoppedBy: "deadline"` (default 240000). */
+  maxRunMs?: number;
+  /**
+   * How long send rows are kept: older ones are deleted at the end of each run. Must be at least the longest step
+   * delay plus grace plus one day, or a key that still guards against a resend would go.
+   */
+  retention?: Duration;
   sendTimeoutMs?: number;
   /** Time limit of the project's callbacks: templates, stop functions, stillEligible, candidates() (default 30000). */
   callbackTimeoutMs?: number;
   locale?: (user: NudgeUser) => string | undefined;
+  /** A global condition, such as consent: false skips "not_eligible", a throw or a timeout skips "error". */
+  canReceive?: (user: NudgeUser, ctx: { sequence: string; category: Category }) => boolean | Promise<boolean>;
+  /**
+   * The hours emails may leave, in the user's time zone: `from` included, `to` excluded, 0 to 23, and it may wrap
+   * midnight (from 22 to 6). Outside it the email is skipped "outside_hours" and the next run tries again; it needs
+   * a grace of at least 24h. An unknown time zone falls back to `defaultTimeZone` (default "UTC").
+   */
+  sendWindow?: {
+    from: number;
+    to: number;
+    timeZone?: (user: NudgeUser) => string | undefined;
+    defaultTimeZone?: string;
+  };
   appUrl?: string;
   isAdmin?: (user: NudgeUser) => boolean;
   unsubscribe?: { redirectTo?: string };
@@ -136,8 +162,16 @@ export interface SequenceReport {
 export interface RunReport {
   startedAt: string;
   durationMs: number;
+  /** True when another run holds the lock: this one did nothing. */
+  locked?: true;
+  /** True when the run stopped early, see stoppedBy. */
   tripped: boolean;
+  stoppedBy?: "deadline" | "maxPerRun";
   perSequence: Record<string, SequenceReport>;
+  /** Claimed rows left by a run that died mid-send: never resent, shown in the admin. */
+  stuck: number;
+  /** Send rows deleted by retention. */
+  purged: number;
 }
 export interface PlanRow {
   sequence: string;
@@ -156,4 +190,23 @@ export interface Plan {
   truncated: boolean;
   /** Sequences whose evaluation threw (candidates(), the database), with the error. */
   errors: Record<string, string>;
+}
+
+/** What GET /nudge/preferences answers: the marketing sequences that are not off, and what the person turned off. */
+export interface Preferences {
+  /** False once the person unsubscribed from all marketing. */
+  all: boolean;
+  /** True after a bounce or a complaint: nothing is sent and the person cannot change anything. */
+  suppressed: boolean;
+  /** True with a session; false through an email link, which may only unsubscribe (show "sign in to resubscribe"). */
+  canResubscribe: boolean;
+  /** `subscribed` is the sequence's own row only: with `all` false nothing marketing is sent whatever it says. */
+  sequences: Array<{ id: string; label: string; description?: string; subscribed: boolean }>;
+}
+/** Everything kept about one user (admin view: the last 100 sends; nudgeExportUser: every send). */
+export interface UserRecord {
+  user: { id: string; email: string; name: string | null; createdAt: Date };
+  activity: Activity[];
+  sends: SendRow[];
+  unsubscribes: Array<{ scope: string; reason: string | null; createdAt: Date }>;
 }

@@ -38,6 +38,8 @@ export const defaultLabels = {
   skipBudget: "Daily budget",
   skipNotEligible: "Not eligible",
   skipNoRecipient: "No recipient",
+  skipSuppressed: "Suppressed",
+  skipOutsideHours: "Outside sending hours",
   skipError: "Error",
   date: "Date",
   to: "To",

@@ -292,6 +292,106 @@ describe("settings and unsubscribes", () => {
   });
 });
 
+describe("run lock", () => {
+  const T = new Date("2026-06-01T12:00:00Z");
+  const STALE = 300_000;
+  const holder = async () =>
+    (
+      await adapter.findOne<{ updatedBy: string }>({
+        model: "nudgeSetting",
+        where: [{ field: "sequence", value: "$lock" }],
+      })
+    )?.updatedBy;
+
+  it("one holder at a time; only the holder releases it; getModes never shows it", async () => {
+    expect(await store.acquireLock("r1", T, STALE)).toBe(true);
+    expect(await store.acquireLock("r2", T, STALE)).toBe(false);
+    expect(await store.getModes()).not.toHaveProperty("$lock");
+    await store.releaseLock("r2");
+    expect(await holder()).toBe("r1");
+    await store.releaseLock("r1");
+    expect(await holder()).toBeUndefined();
+    expect(await store.acquireLock("r2", T, STALE)).toBe(true);
+    await store.releaseLock("r2");
+  });
+
+  it("five concurrent acquires: exactly one wins", async () => {
+    const results = await Promise.all(["a", "b", "c", "d", "e"].map((id) => store.acquireLock(id, T, STALE)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    await store.releaseLock((await holder()) as string);
+  });
+
+  it("a stale lock is taken over by exactly one of five concurrent runs", async () => {
+    expect(await store.acquireLock("dead", new Date(T.getTime() - STALE - 1), STALE)).toBe(true);
+    const ids = ["a", "b", "c", "d", "e"];
+    const results = await Promise.all(ids.map((id) => store.acquireLock(id, T, STALE)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await holder()).toBe(ids[results.indexOf(true)]);
+    // The dead run's late release does not free the new holder's lock.
+    await store.releaseLock("dead");
+    expect(await holder()).toBe(ids[results.indexOf(true)]);
+    await store.releaseLock(ids[results.indexOf(true)]);
+  });
+
+  it("countStuck counts claimed rows created before a date; purgeSends deletes rows created before it", async () => {
+    const userId = await makeUser();
+    const old = new Date("2001-01-01T00:00:00Z");
+    for (const [key, status] of [
+      [`stuck1:${userId}`, "claimed"],
+      [`stuck2:${userId}`, "sent"],
+    ] as const) {
+      await adapter.create({
+        model: "nudgeSend",
+        data: { ...newSend(userId, key, { status }), retryable: true, attempts: 1, createdAt: old },
+      });
+    }
+    await store.claimSend(newSend(userId, `fresh:${userId}`));
+    const cut = new Date("2001-01-02T00:00:00Z");
+    expect(await store.countStuck(cut)).toBe(1);
+    expect(await store.purgeSends(cut)).toBe(2);
+    expect(await store.findSend(`fresh:${userId}`)).not.toBeNull();
+    expect(await store.countStuck(cut)).toBe(0);
+  });
+
+  it("a reclaimed retry restarts createdAt, so it is not counted stuck while in flight", async () => {
+    const userId = await makeUser();
+    const key = `reclaim-clock:${userId}`;
+    await adapter.create({
+      model: "nudgeSend",
+      data: {
+        ...newSend(userId, key, { status: "failed" }),
+        retryable: true,
+        attempts: 1,
+        createdAt: new Date("2002-01-01T00:00:00Z"),
+      },
+    });
+    expect(await store.claimSend(newSend(userId, key))).toBe("claimed");
+    expect(await store.countStuck(new Date("2002-01-02T00:00:00Z"))).toBe(0);
+  });
+});
+
+describe("batched reads", () => {
+  it("getUsers, findSends and unsubscribedScopes read more than 500 ids in chunks, and skip unknown ones", async () => {
+    const ids = await Promise.all(Array.from({ length: 501 }, () => makeUser()));
+    const users = await store.getUsers([...ids, "missing"]);
+    expect(users.size).toBe(501);
+    expect(users.get(ids[500])).toMatchObject({ id: ids[500], banned: null, role: null });
+    const keys = [`batch:${ids[0]}`, `batch:${ids[500]}`];
+    for (const [i, key] of keys.entries()) await store.claimSend(newSend(ids[i * 500], key));
+    const sends = await store.findSends([...keys, "batch:missing"]);
+    expect([...sends.keys()].sort()).toEqual([...keys].sort());
+    expect(sends.get(keys[1])).toMatchObject({ userId: ids[500], status: "claimed" });
+    await store.unsubscribe(ids[0], "all");
+    await store.unsubscribe(ids[0], "a");
+    await store.unsubscribe(ids[500], "suppressed");
+    const scopes = await store.unsubscribedScopes(ids);
+    expect(scopes.get(ids[0])).toEqual(new Set(["all", "a"]));
+    expect(scopes.get(ids[500])).toEqual(new Set(["suppressed"]));
+    expect(scopes.has(ids[1])).toBe(false);
+    expect(await store.getUsers([])).toEqual(new Map());
+  });
+});
+
 describe("users", () => {
   it("getUser and listUsersCreated map banned and role to null without the admin plugin", async () => {
     const createdAt = new Date("2020-03-01T00:00:00Z");

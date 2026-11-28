@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { last, sequence, step } from "../src/define";
 import { resolveOptions, sendKey } from "../src/engine/evaluate";
 import { runNudges } from "../src/engine/run";
+import { nudge } from "../src/plugin";
 import { createStore, type Store } from "../src/store";
 import type { Category, EmailContent, NudgeOptions, OutgoingEmail, SequenceDef, Template } from "../src/types";
 import { verifyUnsubscribe } from "../src/unsubscribe";
@@ -130,15 +131,129 @@ describe("runNudges", () => {
     expect(report.perSequence["run-insert"].skipped).toEqual({ already_sent: 1 });
   });
 
-  it("two runNudges in parallel send once", async () => {
+  it("two concurrent runs: one evaluates, the other is locked and sends nothing", async () => {
     const id = await makeUser();
     const send = okSend();
     const seq = seqFor("run-parallel", [id]);
     const [a, b] = await Promise.all([run([seq], send), run([seq], send)]);
+    expect([a.locked, b.locked].filter(Boolean)).toHaveLength(1);
     expect(send).toHaveBeenCalledTimes(1);
-    const total = (r: typeof a) => r.perSequence["run-parallel"];
-    expect(total(a).sent + total(b).sent).toBe(1);
-    expect((total(a).skipped.already_sent ?? 0) + (total(b).skipped.already_sent ?? 0)).toBe(1);
+    const locked = a.locked ? a : b;
+    expect(locked).toMatchObject({ locked: true, tripped: false, perSequence: {}, stuck: 0, purged: 0 });
+    // The lock was released: the next run evaluates.
+    expect((await run([seq], send, {}, later(HOUR))).locked).toBeUndefined();
+  });
+
+  it("a stale lock is taken over, a fresh one is not", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const lock = (updatedAt: Date) =>
+      h.adapter.create({
+        model: "nudgeSetting",
+        data: { sequence: "$lock", mode: "off", updatedAt, updatedBy: "dead-run" },
+      });
+    await lock(new Date(NOW.getTime() - 1000 - 60_000 - 1000));
+    const report = await run([seqFor("run-stale-lock", [id])], send, { maxRunMs: 1000 });
+    expect(report.locked).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    await lock(new Date(NOW.getTime() - 1000));
+    expect((await run([seqFor("run-fresh-lock", [id])], send, { maxRunMs: 1000 })).locked).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    await h.adapter.deleteMany({ model: "nudgeSetting", where: [{ field: "sequence", value: "$lock" }] });
+  });
+
+  it("the lock is released when a sequence throws", async () => {
+    const spy = vi.spyOn(store, "listActivity").mockRejectedValueOnce(new Error("db down"));
+    try {
+      const seq = sequence("run-lock-throws", {
+        start: last("run-lock-event"),
+        steps: [step("5d", { id: "5d", template: tpl })],
+        mode: "live",
+      });
+      const first = await run([seq], okSend());
+      expect(first.perSequence["run-lock-throws"].error).toBe("db down");
+      expect((await run([seq], okSend())).locked).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("deadline: past maxRunMs no new candidate starts, stoppedBy deadline", async () => {
+    const users = [await makeUser(), await makeUser(), await makeUser()];
+    const send = vi.fn<Send>(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      return { id: "re_1" };
+    });
+    const report = await run([seqFor("run-deadline", users)], send, { maxRunMs: 1 });
+    expect(report).toMatchObject({ tripped: true, stoppedBy: "deadline" });
+    expect(send.mock.calls.length).toBeLessThan(3);
+  });
+
+  it("a claimed row older than 2 x sendTimeoutMs + 60s counts as stuck and is never resent", async () => {
+    const id = await makeUser();
+    await h.adapter.create({
+      model: "nudgeSend",
+      data: {
+        key: liveKey("run-stuck", id),
+        userId: id,
+        sequence: "run-stuck",
+        step: "5d",
+        anchor: ANCHOR,
+        mode: "live",
+        category: "marketing",
+        status: "claimed",
+        retryable: true,
+        to: "x@example.com",
+        subject: "",
+        attempts: 1,
+        createdAt: new Date(NOW.getTime() - 2 * 50 - 60_000 - 1000),
+      },
+    });
+    const send = okSend();
+    const report = await run([seqFor("run-stuck", [id])], send, { sendTimeoutMs: 50 });
+    expect(report.stuck).toBe(1);
+    expect(send).toHaveBeenCalledTimes(0);
+    expect(report.perSequence["run-stuck"].skipped).toEqual({ already_sent: 1 });
+  });
+
+  it("retention purges rows older than it at the end of a run", async () => {
+    const id = await makeUser();
+    const row = (key: string, ageDays: number) =>
+      h.adapter.create({
+        model: "nudgeSend",
+        data: {
+          key,
+          userId: id,
+          sequence: "run-retention",
+          step: "5d",
+          anchor: ANCHOR,
+          mode: "live",
+          category: "marketing",
+          status: "sent",
+          retryable: true,
+          to: "x@example.com",
+          subject: "s",
+          attempts: 1,
+          createdAt: new Date(NOW.getTime() - ageDays * DAY),
+        },
+      });
+    await row(`old:${id}`, 31);
+    await row(`kept:${id}`, 29);
+    const report = await run([], okSend(), { retention: "30d" });
+    expect(report.purged).toBe(1);
+    expect(await store.findSend(`old:${id}`)).toBeNull();
+    expect(await store.findSend(`kept:${id}`)).not.toBeNull();
+    expect((await run([], okSend())).purged).toBe(0);
+  });
+
+  it("retention shorter than the longest step + grace + 1d throws", () => {
+    const withStep = (after: "10d") =>
+      sequence("r", { start: last("x"), steps: [step(after, { id: "s", template: tpl })] });
+    const opts = { ...base, grace: "48h" as const, sequences: [withStep("10d")] };
+    expect(() => nudge({ ...opts, retention: "7d" })).toThrow("retention must be at least 13d");
+    expect(() => nudge({ ...opts, retention: "12.5d" })).toThrow("retention must be at least 13d");
+    expect(() => nudge({ ...opts, retention: "13d" })).not.toThrow();
   });
 
   it("a second run the next hour skips already_sent and does not send", async () => {
@@ -418,7 +533,7 @@ describe("runNudges", () => {
     const send = okSend();
     const report = await run([seqFor("run-breaker", users), seqFor("run-breaker-b", users)], send, { maxPerRun: 2 });
     expect(send).toHaveBeenCalledTimes(2);
-    expect(report.tripped).toBe(true);
+    expect(report).toMatchObject({ tripped: true, stoppedBy: "maxPerRun" });
     expect(report.perSequence["run-breaker"].sent).toBe(2);
     expect(report.perSequence["run-breaker-b"]).toEqual({ sent: 0, dryRun: 0, failed: 0, skipped: {} });
   });
@@ -506,7 +621,7 @@ describe("runNudges", () => {
     expect(send.mock.calls[0][0].to).toBe(await emailOf(good));
     expect(error).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith(
-      `[better-nudge] sequence run-elig-throws: a stop condition or stillEligible threw for user ${bad}: boom`,
+      `[better-nudge] sequence run-elig-throws: a stop condition, stillEligible, canReceive or timeZone threw for user ${bad}: boom`,
     );
   });
 
@@ -581,4 +696,47 @@ describe("runNudges", () => {
     expect(line).toEqual({ nudge: "run", ...report });
     expect(line.perSequence["run-report-fails"].error).toBe("nope");
   });
+
+  it("outside the send window nothing is claimed; inside it the email goes", async () => {
+    const id = await makeUser();
+    const early = new Date("2026-11-28T05:00:00.000Z"); // 06:00 in Paris
+    const seq = sequence("run-window", {
+      candidates: async ({ now }) => [{ userId: id, anchor: new Date(now.getTime() - 5 * DAY) }],
+      steps: [step("5d", { id: "5d", template: tpl })],
+      mode: "live",
+    });
+    const sendWindow = { from: 9, to: 20, defaultTimeZone: "Europe/Paris" };
+    const countSends = () =>
+      h.adapter.count({ model: "nudgeSend", where: [{ field: "sequence", value: "run-window" }] });
+    const send = okSend();
+    const report = await run([seq], send, { sendWindow }, early);
+    expect(report.perSequence["run-window"].skipped).toEqual({ outside_hours: 1 });
+    expect(send).not.toHaveBeenCalled();
+    expect(await countSends()).toBe(0);
+    // 08:00 UTC is 09:00 in Paris.
+    const open = await run([seq], send, { sendWindow }, new Date("2026-11-28T08:00:00.000Z"));
+    expect(open.perSequence["run-window"].sent).toBe(1);
+    expect(await countSends()).toBe(1);
+  });
+
+  it.each([
+    ["all", "marketing", "unsubscribed"],
+    ["suppressed", "transactional", "suppressed"],
+  ] as const)(
+    "an unsubscribe (%s) recorded after the page read stops the next send (%s)",
+    async (scope, category, reason) => {
+      const [a, b] = [await makeUser(), await makeUser()];
+      const firstTo = await emailOf(a);
+      const send = vi.fn<Send>(async (email) => {
+        // The batch of this page was read before this send: b unsubscribes in between.
+        if (email.to === firstTo) await store.unsubscribe(b, scope);
+        return { id: "re_1" };
+      });
+      const id = `run-late-${scope}`;
+      const report = await run([seqFor(id, [a, b], { category })], send);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(report.perSequence[id]).toEqual({ sent: 1, dryRun: 0, failed: 0, skipped: { [reason]: 1 } });
+      expect(await store.findSend(liveKey(id, b))).toBeNull();
+    },
+  );
 });

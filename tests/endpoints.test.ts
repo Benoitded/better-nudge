@@ -142,11 +142,14 @@ describe("admin routes", () => {
     ["POST", "/nudge/admin/mode", { sequence: "welcome", mode: "dry_run" }],
     ["GET", "/nudge/admin/plan"],
     ["GET", "/nudge/admin/sends"],
+    ["GET", "/nudge/admin/user?email=user@example.com"],
     ["POST", "/nudge/admin/preview", { sequence: "welcome", step: "1d" }],
     ["POST", "/nudge/admin/test-send", { sequence: "welcome", step: "1d" }],
+    // A thunk: userId is only known once beforeAll ran. Resubscribing with no row is a no-op.
+    ["POST", "/nudge/admin/unsubscribe", () => ({ userId, scope: "welcome", subscribed: true })],
   ];
   const hit = (h: Headers, [method, path, body]: (typeof routes)[number]) =>
-    method === "GET" ? call(path, h) : post(path, h, body);
+    method === "GET" ? call(path, h) : post(path, h, typeof body === "function" ? body() : body);
 
   it("401 without a session, 403 as a normal user, 200 as admin", async () => {
     sent.length = 0;
@@ -300,5 +303,33 @@ describe("admin routes", () => {
     const page = await ctx.auth.api.nudgeAdminSends({ headers: adminH, query: { offset: "200", limit: "0" } });
     expect(page.rows).toHaveLength(1);
     expect((await call("/nudge/admin/sends?status=weird", adminH)).status).toBe(400);
+  });
+  it("sends: a claimed row older than 2 x sendTimeoutMs + 60s is stuck, a fresh one is not", async () => {
+    const store = createStore(ctx.adapter);
+    const row = { userId, sequence: "welcome", step: "1d", mode: "live", category: "marketing" } as const;
+    await ctx.adapter.create({
+      model: "nudgeSend",
+      data: {
+        ...row,
+        key: "stuck-old",
+        anchor: new Date(),
+        status: "claimed",
+        retryable: true,
+        to: "stuck@example.com",
+        subject: "",
+        attempts: 1,
+        createdAt: new Date(Date.now() - 2 * 30_000 - 60_000 - 1000),
+      },
+    });
+    await store.claimSend({
+      ...row,
+      key: "stuck-fresh",
+      anchor: new Date(),
+      status: "claimed",
+      to: "stuck@example.com",
+      subject: "",
+    });
+    const { rows } = await ctx.auth.api.nudgeAdminSends({ headers: adminH, query: { to: "stuck@example.com" } });
+    expect(Object.fromEntries(rows.map((r) => [r.key, r.stuck]))).toEqual({ "stuck-old": true, "stuck-fresh": false });
   });
 });

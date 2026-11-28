@@ -55,6 +55,8 @@ export const nudgeSchema = {
       key: uniqueKey,
       userId: userRef,
       scope: { type: "string", required: true },
+      /** "user", "one_click", "admin", "bounce", "complaint" or the project's own; null on 0.1 rows. */
+      reason: { type: "string", required: false },
       createdAt: { type: "date", required: true },
     },
   },

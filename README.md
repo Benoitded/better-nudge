@@ -191,7 +191,9 @@ Set `testRecipient` and every live send goes to that address instead of the user
 | `sequences` | required | Array order is the budget priority |
 | `grace` | `"48h"` | A step due for longer than this is never sent |
 | `dailyBudget` | `1` | Marketing emails per person per rolling 24 h |
-| `maxPerRun` | `200` | Circuit breaker: the run stops and reports `tripped: true` |
+| `maxPerRun` | `200` | Circuit breaker: the run stops and reports `tripped: true`, `stoppedBy: "maxPerRun"` |
+| `maxRunMs` | `240000` | Past this the run starts no new email and reports `stoppedBy: "deadline"`; one run at a time, a lock older than this plus 60 s is taken over |
+| `retention` | none (kept forever) | Send rows older than this are deleted after each run; at least the longest step plus `grace` plus 1 day |
 | `sendTimeoutMs` | `30000` | `send` is abandoned after this and the row is marked failed, never retried |
 | `callbackTimeoutMs` | `30000` | Limit for templates, stop functions, `stillEligible` and `candidates` |
 | `locale` | none | `(user) => string`, given to templates |

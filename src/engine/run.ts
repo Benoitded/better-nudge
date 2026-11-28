@@ -1,5 +1,6 @@
+import { parseDuration } from "../duration";
 import { renderTemplate, TimeoutError, withTimeout } from "../render";
-import type { Store } from "../store";
+import { type Store, stuckBefore } from "../store";
 import type { NudgeUser, Plan, RunReport, SequenceReport } from "../types";
 import { signUnsubscribe, unsubscribeUrl } from "../unsubscribe";
 import { type Evaluated, errorText, evaluate, type Resolved } from "./evaluate";
@@ -103,9 +104,12 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
 /**
  * One run: every sequence in config order, each due row claimed, rendered and sent (or recorded in dry_run).
  * Rows are taken one at a time from evaluate, so this run's own sends count against the daily budget.
- * Stops the whole run with `tripped: true` when a live row would be claimed beyond maxPerRun live claims (dry_run
- * rows send nothing, so they do not count). A sequence that throws is reported with its `error` and the run goes on
- * with the next one.
+ * Only one run at a time: a run that cannot take the lock returns `locked: true` and does nothing; a lock older than
+ * maxRunMs + 60s is presumed dead and taken over. The run stops with `tripped: true` when a live row would be
+ * claimed beyond maxPerRun live claims (dry_run rows send nothing, so they do not count), `stoppedBy: "maxPerRun"`,
+ * or when maxRunMs has passed before a row, `stoppedBy: "deadline"`. A sequence that throws is reported with its
+ * `error` and the run goes on with the next one. At the end, stuck claimed rows are counted and, with `retention`,
+ * older send rows deleted.
  * @param store - The store.
  * @param opts - The resolved options and Better Auth's basePath.
  * @param now - The run time (default: now, optional).
@@ -113,10 +117,32 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
  */
 export async function runNudges(store: Store, opts: RunOptions, now = new Date()): Promise<RunReport> {
   const started = Date.now();
+  const report: RunReport = {
+    startedAt: now.toISOString(),
+    durationMs: 0,
+    tripped: false,
+    perSequence: {},
+    stuck: 0,
+    purged: 0,
+  };
+  const log = () => {
+    report.durationMs = Date.now() - started;
+    console.info(JSON.stringify({ nudge: "run", ...report }));
+  };
+  const runId = crypto.randomUUID();
+  if (!(await store.acquireLock(runId, now, opts.maxRunMs + 60_000))) {
+    report.locked = true;
+    log();
+    return report;
+  }
   const perSequence: Record<string, SequenceReport> = Object.fromEntries(
     opts.sequences.map((s) => [s.id, { sent: 0, dryRun: 0, failed: 0, skipped: {} }]),
   );
-  const report: RunReport = { startedAt: now.toISOString(), durationMs: 0, tripped: false, perSequence };
+  report.perSequence = perSequence;
+  const stop = (by: NonNullable<RunReport["stoppedBy"]>) => {
+    report.tripped = true;
+    report.stoppedBy = by;
+  };
   let claims = 0;
   let duplicates = false;
   try {
@@ -125,13 +151,17 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
       // One failing sequence (its candidates() or a database error) must not block the ones after it.
       try {
         for await (const e of evaluate(store, opts, seq, now)) {
+          if (Date.now() - started >= opts.maxRunMs) {
+            stop("deadline");
+            break run;
+          }
           if (e.skip) {
             r.skipped[e.skip] = (r.skipped[e.skip] ?? 0) + 1;
             continue;
           }
           const live = e.mode === "live";
           if (live && claims >= opts.maxPerRun) {
-            report.tripped = true;
+            stop("maxPerRun");
             break run;
           }
           const outcome = await deliver(store, opts, e, now);
@@ -156,9 +186,20 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
         console.error(`[better-nudge] sequence ${seq.id} failed: ${r.error}`);
       }
     }
+    // Housekeeping must not cost the report of the emails already sent.
+    try {
+      report.stuck = await store.countStuck(stuckBefore(now, opts.sendTimeoutMs));
+      if (opts.retention)
+        report.purged = await store.purgeSends(new Date(now.getTime() - parseDuration(opts.retention)));
+    } catch (err) {
+      console.error(`[better-nudge] housekeeping failed: ${errorText(err)}`);
+    }
   } finally {
-    report.durationMs = Date.now() - started;
-    console.info(JSON.stringify({ nudge: "run", ...report }));
+    // A failed release only delays the next run until the lock goes stale.
+    await store
+      .releaseLock(runId)
+      .catch((err) => console.error(`[better-nudge] lock release failed: ${errorText(err)}`));
+    log();
   }
   return report;
 }

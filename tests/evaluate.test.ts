@@ -1,6 +1,7 @@
+import type { DBAdapter } from "better-auth/types";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { last, on, sequence, step } from "../src/define";
-import { type Evaluated, evaluate, resolveOptions, sendKey } from "../src/engine/evaluate";
+import { type Evaluated, evaluate, inSendWindow, resolveOptions, sendKey } from "../src/engine/evaluate";
 import { planNudges } from "../src/engine/run";
 import { createStore, type NewSend } from "../src/store";
 import type { Candidate, Category, NudgeOptions, SequenceDef } from "../src/types";
@@ -46,7 +47,8 @@ async function makeUser(createdAt: Date, extra: Record<string, unknown> = {}): P
   return user.id;
 }
 
-const opts = (sequences: SequenceDef[]) => resolveOptions({ ...base, sequences }, "http://localhost:3000");
+const opts = (sequences: SequenceDef[], extra: Partial<NudgeOptions> = {}) =>
+  resolveOptions({ ...base, sequences, ...extra }, "http://localhost:3000");
 
 /** Every evaluated row at NOW for these sequences, in config order, restricted to the given users. */
 async function plan(sequences: SequenceDef[], ...userIds: string[]) {
@@ -55,6 +57,14 @@ async function plan(sequences: SequenceDef[], ...userIds: string[]) {
     for await (const e of evaluate(store, opts(sequences), seq, NOW))
       if (userIds.includes(e.candidate.userId))
         out.push({ sequence: seq.id, step: seq.steps[e.stepIndex].id, skip: e.skip });
+  return out;
+}
+
+/** The skip of each given user in one evaluation of a sequence (signup candidates come in id order). */
+async function skipsBy(extra: Partial<NudgeOptions>, now: Date, seq: SequenceDef, ...userIds: string[]) {
+  const out: Record<string, string | null> = {};
+  for await (const e of evaluate(store, opts([seq], extra), seq, now))
+    if (userIds.includes(e.candidate.userId)) out[e.candidate.userId] = e.skip;
   return out;
 }
 
@@ -313,5 +323,141 @@ describe("evaluate and planNudges", () => {
     expect(p.rows).toHaveLength(500);
     expect(p.truncated).toBe(true);
     expect(p.counts.receipt.due).toBeGreaterThanOrEqual(1200);
+  });
+
+  it("500 already-sent candidates cost a bounded number of reads", { timeout: 120_000 }, async () => {
+    const pg = await makePgAuth(base);
+    try {
+      const createdAt = ago(5 * DAY);
+      const ids: string[] = [];
+      for (let chunk = 0; chunk < 500; chunk += 100)
+        ids.push(
+          ...(await Promise.all(
+            Array.from({ length: 100 }, async (_, i) => {
+              const u = await pg.adapter.create<{ id: string }>({
+                model: "user",
+                data: {
+                  name: "x",
+                  email: `b${chunk + i}@example.com`,
+                  emailVerified: false,
+                  createdAt,
+                  updatedAt: createdAt,
+                },
+              });
+              await pg.adapter.create({
+                model: "nudgeSend",
+                data: {
+                  ...sendRow(u.id, sendKey("dry_run", "receipt", "5d", u.id, createdAt), { sequence: "receipt" }),
+                  status: "sent",
+                  retryable: true,
+                  attempts: 1,
+                  createdAt: ago(DAY),
+                },
+              });
+              return u.id;
+            }),
+          )),
+        );
+      const counts = { findOne: 0, findMany: 0 };
+      const counting = new Proxy(pg.adapter, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver);
+          if (prop !== "findOne" && prop !== "findMany") return value;
+          return (...args: unknown[]) => {
+            counts[prop]++;
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      }) as DBAdapter;
+      const skips: Array<string | null> = [];
+      for await (const e of evaluate(createStore(counting), opts([receipt]), receipt, NOW)) skips.push(e.skip);
+      expect(skips).toHaveLength(500);
+      expect(skips.every((s) => s === "already_sent")).toBe(true);
+      expect(counts.findOne).toBe(0);
+      expect(counts.findMany).toBeLessThanOrEqual(8);
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it('canReceive false skips "not_eligible", a throw skips "error"', async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const refused = await makeUser(ago(5 * DAY));
+      const thrower = await makeUser(ago(5 * DAY));
+      const fine = await makeUser(ago(5 * DAY));
+      const canReceive = vi.fn((user: { id: string }) => {
+        if (user.id === thrower) throw new Error("crm down");
+        return user.id !== refused;
+      });
+      const out = await skipsBy({ canReceive }, NOW, receipt, refused, thrower, fine);
+      expect(out).toEqual({ [refused]: "not_eligible", [thrower]: "error", [fine]: null });
+      expect(canReceive).toHaveBeenCalledWith(expect.objectContaining({ id: fine }), {
+        sequence: "receipt",
+        category: "transactional",
+      });
+      expect(error).toHaveBeenCalledTimes(1);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('suppressed blocks transactional, "all" blocks marketing only', async () => {
+    const a = await makeUser(ago(5 * DAY));
+    await store.unsubscribe(a, "all");
+    const b = await makeUser(ago(5 * DAY));
+    await store.unsubscribe(b, "suppressed");
+    expect(await plan([welcome, receipt], a)).toEqual([
+      { sequence: "welcome", step: "5d", skip: "unsubscribed" },
+      { sequence: "receipt", step: "5d", skip: null },
+    ]);
+    expect(await plan([welcome, receipt], b)).toEqual([
+      { sequence: "welcome", step: "5d", skip: "suppressed" },
+      { sequence: "receipt", step: "5d", skip: "suppressed" },
+    ]);
+  });
+
+  it("a window can wrap midnight", () => {
+    expect(inSendWindow({ from: 22, to: 6 }, 23)).toBe(true);
+    expect(inSendWindow({ from: 22, to: 6 }, 5)).toBe(true);
+    expect(inSendWindow({ from: 22, to: 6 }, 6)).toBe(false);
+    expect(inSendWindow({ from: 22, to: 6 }, 12)).toBe(false);
+    expect(inSendWindow({ from: 9, to: 20 }, 9)).toBe(true);
+    expect(inSendWindow({ from: 9, to: 20 }, 20)).toBe(false);
+  });
+
+  it("the local hour does not depend on the server's default locale", async () => {
+    // Every formatter built without a locale gets fr-FR, whose hours read "06 h": what a server with LANG=fr_FR sees.
+    class French extends Intl.DateTimeFormat {
+      constructor(locale?: string | string[], options?: Intl.DateTimeFormatOptions) {
+        super(locale ?? "fr-FR", options);
+      }
+    }
+    expect(new French(undefined, { hour: "numeric", hourCycle: "h23", timeZone: "UTC" }).format(NOW)).not.toMatch(
+      /^\d+$/,
+    );
+    const at = new Date("2026-11-28T08:30:00.000Z"); // 09:30 in Paris
+    const id = await makeUser(new Date(at.getTime() - 5 * DAY));
+    vi.stubGlobal("Intl", { ...Intl, DateTimeFormat: French });
+    try {
+      const sendWindow = { from: 9, to: 20, defaultTimeZone: "Europe/Paris" };
+      expect(await skipsBy({ sendWindow }, at, receipt, id)).toEqual({ [id]: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("an invalid time zone falls back to the default", async () => {
+    // 05:30 UTC is 06:30 in Paris (inside 6 to 20) and 00:30 in New York (outside).
+    const at = new Date("2026-11-28T05:30:00.000Z");
+    const mars = await makeUser(new Date(at.getTime() - 5 * DAY));
+    const york = await makeUser(new Date(at.getTime() - 5 * DAY));
+    const sendWindow = {
+      from: 6,
+      to: 20,
+      defaultTimeZone: "Europe/Paris",
+      timeZone: (u: { id: string }) => (u.id === mars ? "Mars/Olympus" : "America/New_York"),
+    };
+    expect(await skipsBy({ sendWindow }, at, receipt, mars, york)).toEqual({ [mars]: null, [york]: "outside_hours" });
   });
 });

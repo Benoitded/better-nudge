@@ -14,6 +14,18 @@ export const refuse = (
 ) => new APIError(status, { error });
 
 /**
+ * Reads a required, non-empty string from a request.
+ * @param v - The value.
+ * @param name - Its name, for the 400 sentence.
+ * @returns The string.
+ * @throws A 400 `{ error: "<name> is required" }` otherwise.
+ */
+export const text = (v: unknown, name: string) => {
+  if (typeof v !== "string" || !v) throw refuse("BAD_REQUEST", `${name} is required`);
+  return v;
+};
+
+/**
  * Resolves the options at request time: appUrl defaults to the origin of Better Auth's baseURL, without a trailing
  * slash either way.
  * @param options - The nudge options.

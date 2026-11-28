@@ -1,6 +1,6 @@
 import { getTestInstance } from "better-auth/test";
 import { describe, expect, it } from "vitest";
-import { on, sequence, step } from "../src/define";
+import { on, sequence, step, ValidationError } from "../src/define";
 import { escapeHtml } from "../src/index";
 import { nudge } from "../src/plugin";
 import { createStore } from "../src/store";
@@ -67,6 +67,21 @@ describe("nudge plugin", () => {
     expect(plugin.options).toBe(options);
     expect(() => nudge({ ...options, sequences: [{ ...options.sequences[0], id: "Bad:Id" }] })).toThrow(
       /invalid sequence id/,
+    );
+  });
+
+  it("validates sendWindow: whole hours, a valid default time zone, and grace of at least 24h", () => {
+    const at = (sendWindow: NonNullable<NudgeOptions["sendWindow"]>, grace?: NudgeOptions["grace"]) => () =>
+      nudge({ ...options, sendWindow, ...(grace ? { grace } : {}) });
+    expect(at({ from: 9, to: 20 }, "12h")).toThrow("grace must be at least 24h with a sendWindow");
+    expect(at({ from: 9, to: 20 }, "12h")).toThrow(ValidationError);
+    expect(at({ from: 9, to: 20 })).not.toThrow();
+    expect(at({ from: 22, to: 6 }, "24h")).not.toThrow();
+    expect(at({ from: 9.5, to: 20 })).toThrow("sendWindow from and to must be whole hours from 0 to 23");
+    expect(at({ from: 9, to: 24 })).toThrow("sendWindow from and to must be whole hours from 0 to 23");
+    expect(at({ from: 9, to: 9 })).toThrow("sendWindow from and to must differ");
+    expect(at({ from: 9, to: 20, defaultTimeZone: "Mars/Olympus" })).toThrow(
+      "invalid sendWindow defaultTimeZone: Mars/Olympus",
     );
   });
 
