@@ -22,13 +22,14 @@ const options: NudgeOptions = {
       mode: "dry_run",
       steps: [
         step("1d", {
+          id: "1d",
           preview: { plan: "pro" },
           template: ({ user, data, unsubscribeUrl }) => ({
             subject: `Hi ${user.email} ${String(data.plan)}`,
             text: `bye ${unsubscribeUrl}`,
           }),
         }),
-        step("2d", { category: "transactional", template: () => ({ subject: "t", html: "<p>t</p>" }) }),
+        step("2d", { id: "2d", category: "transactional", template: () => ({ subject: "t", html: "<p>t</p>" }) }),
       ],
     }),
   ],
@@ -78,6 +79,15 @@ describe("nudge options", () => {
     const { nudge } = await import("../src/plugin");
     expect(() => nudge({ ...options, secret: "short" })).toThrow("nudge secret must be at least 32 characters");
   });
+
+  it("refuses a cronSecret shorter than 16 characters and bad clientEvents", async () => {
+    const { nudge } = await import("../src/plugin");
+    expect(() => nudge({ ...options, cronSecret: "short" })).toThrow("nudge cronSecret must be at least 16 characters");
+    for (const e of ["signup", "login", "email_verified"]) {
+      expect(() => nudge({ ...options, clientEvents: [e] })).toThrow(`clientEvents cannot contain reserved event ${e}`);
+    }
+    expect(() => nudge({ ...options, clientEvents: ["Bad Name"] })).toThrow("invalid event name: Bad Name");
+  });
 });
 
 describe("resolveRequest", () => {
@@ -89,21 +99,40 @@ describe("resolveRequest", () => {
   });
 });
 
-describe("POST /nudge/run", () => {
+describe("cron route", () => {
   const info = vi.spyOn(console, "info").mockImplementation(() => {});
-  const run = (auth?: string) =>
-    ctx.auth.handler(new Request(url("/nudge/run"), { method: "POST", headers: auth ? { authorization: auth } : {} }));
+  const cron = "c".repeat(16);
+  const hit = (c: Awaited<ReturnType<typeof makePgAuth>>, auth?: string, method = "GET") =>
+    c.auth.handler(new Request(url("/nudge/run"), { method, headers: auth ? { authorization: auth } : {} }));
+  let withCron: Awaited<ReturnType<typeof makePgAuth>>;
+  beforeAll(async () => {
+    withCron = await makePgAuth({ ...options, cronSecret: cron });
+  });
+  afterAll(() => withCron.close());
 
-  it("401 without bearer, with a wrong scheme or a wrong token; the report with the right one", async () => {
-    for (const bad of [undefined, `Basic ${secret}`, "Bearer nope", `Bearer ${secret}x`]) {
-      const res = await run(bad);
+  it("401 without bearer, with a wrong scheme or a wrong token; the report with the right one, on GET and POST", async () => {
+    for (const bad of [undefined, `Basic ${cron}`, "Bearer nope", `Bearer ${cron}x`, "Bearer undefined"]) {
+      const res = await hit(withCron, bad);
       expect(res.status).toBe(401);
-      expect(await res.json()).toMatchObject({ error: "unauthorized" });
+      expect(await res.json()).toEqual({ error: "unauthorized" });
     }
-    const ok = await run(`Bearer ${secret}`);
-    expect(ok.status).toBe(200);
-    expect(await ok.json()).toMatchObject({ tripped: false, perSequence: { welcome: expect.any(Object) } });
+    // The POST has no body and no content-type, like a cron's.
+    for (const method of ["GET", "POST"]) {
+      const ok = await hit(withCron, `Bearer ${cron}`, method);
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toMatchObject({ tripped: false, perSequence: { welcome: expect.any(Object) } });
+    }
     expect(info).toHaveBeenCalled();
+  });
+
+  it("is disabled without cronSecret, even with the main secret", async () => {
+    const r = await hit(ctx, `Bearer ${secret}`);
+    expect(r.status).toBe(401);
+    expect(await r.json()).toEqual({ error: "cron route disabled: set cronSecret" });
+  });
+
+  it("nudgeRun runs from the server without a header", async () => {
+    expect(await ctx.auth.api.nudgeRun()).toMatchObject({ perSequence: expect.any(Object) });
   });
 });
 
@@ -128,6 +157,14 @@ describe("admin routes", () => {
       expect(await res.json()).toMatchObject({ error: "forbidden" });
       expect((await hit(adminH, r)).status, `${r[1]} admin`).toBe(200);
     }
+  });
+
+  it("the default isAdmin reads comma-separated roles", async () => {
+    const { id, headers } = await signUp("multi@example.com");
+    await ctx.adapter.update({ model: "user", where: [{ field: "id", value: id }], update: { role: "user,admin" } });
+    expect((await call("/nudge/admin/sequences", headers)).status).toBe(200);
+    await ctx.adapter.update({ model: "user", where: [{ field: "id", value: id }], update: { role: "administrator" } });
+    expect((await call("/nudge/admin/sequences", headers)).status).toBe(403);
   });
 
   it("setMode then sequences shows source admin and the new mode; bad input is refused", async () => {

@@ -8,7 +8,7 @@ const now = new Date("2026-11-28T12:00:00Z");
 const G = parseDuration("48h");
 const daysAgo = (n: number) => new Date(now.getTime() - n * 86_400_000);
 const hoursAgo = (n: number) => new Date(now.getTime() - n * 3_600_000);
-const steps = [step("5d", { template: t }), step("10d", { template: t })];
+const steps = [step("5d", { id: "5d", template: t }), step("10d", { id: "10d", template: t })];
 
 describe("due", () => {
   test("dueStep picks the highest step that is due within grace", () => {

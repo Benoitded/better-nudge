@@ -1,10 +1,12 @@
-import { APIError, createAuthEndpoint, sessionMiddleware } from "better-auth/api";
+import { createAuthEndpoint, sessionMiddleware } from "better-auth/api";
 import { track } from "../activity";
-import { ValidationError } from "../define";
+import { NAME_RE, ValidationError } from "../define";
 import { backfill, createStore } from "../store";
+import type { NudgeOptions } from "../types";
+import { refuse } from "./shared";
 
 // zod is Better Auth's own dependency and is not resolvable from here, so bodies are checked by hand.
-const bad = (message: string) => new APIError("BAD_REQUEST", { message });
+const bad = (error: string) => refuse("BAD_REQUEST", error);
 const obj = (v: unknown, name: string): Record<string, unknown> | undefined => {
   if (v === undefined || v === null) return undefined;
   if (typeof v !== "object" || Array.isArray(v)) throw bad(`${name} must be an object`);
@@ -22,6 +24,7 @@ const need = (v: unknown, name: string): string => {
 };
 
 // Events the plugin records itself; a browser must not be able to forge them.
+const MAX_CLIENT_DATA = 4096;
 const OWN_EVENTS = new Set(["login", "email_verified"]);
 
 /**
@@ -39,9 +42,11 @@ async function refuse400(run: () => Promise<unknown>): Promise<void> {
 
 /**
  * The three activity endpoints. The two server ones have no URL: only `auth.api.*` reaches them.
+ * @param options - The nudge options (`clientEvents` is the browser allowlist).
  * @returns The endpoints, keyed as they appear on `auth.api`.
  */
-export function trackEndpoints() {
+export function trackEndpoints(options: NudgeOptions) {
+  const clientEvents = new Set(options.clientEvents ?? []);
   return {
     nudgeTrack: createAuthEndpoint.serverOnly(
       {
@@ -69,7 +74,12 @@ export function trackEndpoints() {
         const body = (ctx.body ?? {}) as Record<string, unknown>;
         const event = need(body.event, "event");
         if (OWN_EVENTS.has(event)) throw bad(`${event} is recorded by the server`);
+        if (!NAME_RE.test(event)) throw bad(`invalid event name: ${event}`);
+        if (!clientEvents.has(event)) throw refuse("FORBIDDEN", "event not allowed from the client");
         const data = obj(body.data, "data");
+        if (data && new TextEncoder().encode(JSON.stringify(data)).length > MAX_CLIENT_DATA) {
+          throw bad("data too large (max 4 KB)");
+        }
         await refuse400(() => track(createStore(ctx.context.adapter), ctx.context.session.user.id, event, data));
         return { ok: true as const };
       },

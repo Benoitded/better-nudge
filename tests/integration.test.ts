@@ -16,7 +16,7 @@ const setCreatedAt = (userId: string, daysAgo: number) =>
     where: [{ field: "id", value: userId }],
     update: { createdAt: new Date(Date.now() - daysAgo * DAY - 3_600_000) },
   });
-const run = () => ctx.auth.api.nudgeRun({ headers: new Headers({ authorization: `Bearer ${secret}` }) });
+const run = () => ctx.auth.api.nudgeRun();
 
 beforeAll(async () => {
   ctx = await makePgAuth(
@@ -30,8 +30,8 @@ beforeAll(async () => {
           stopWhen: on("search"),
           mode: "live",
           steps: [
-            step("5d", { template: () => ({ subject: "Welcome", text: "hi" }) }),
-            step("10d", { template: () => ({ subject: "Still there?", text: "hi" }) }),
+            step("5d", { id: "5d", template: () => ({ subject: "Welcome", text: "hi" }) }),
+            step("10d", { id: "10d", template: () => ({ subject: "Still there?", text: "hi" }) }),
           ],
         }),
       ],

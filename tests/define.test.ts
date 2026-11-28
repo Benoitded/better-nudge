@@ -6,7 +6,7 @@ const t: Template = () => ({ subject: "s", text: "x" });
 
 describe("define", () => {
   test("step defaults to marketing and computes afterMs", () => {
-    const s = step("5d", { template: t });
+    const s = step("5d", { id: "5d", template: t });
     expect(s).toMatchObject({ id: "5d", after: "5d", afterMs: 5 * 86_400_000, category: "marketing" });
     expect(step("5d", { id: "tips", template: t }).id).toBe("tips");
   });
@@ -14,10 +14,17 @@ describe("define", () => {
   test("step ids: the delay by default, validated, unique in a sequence", () => {
     const ok = sequence("a", {
       start: on("x"),
-      steps: [step("36h", { template: t }), step("1.5d", { template: t }), step("5d", { template: t })],
+      steps: [
+        step("36h", { id: "36h", template: t }),
+        step("1.5d", { id: "1.5d", template: t }),
+        step("5d", { id: "5d", template: t }),
+      ],
     });
     expect(() => validateSequences([ok])).not.toThrow();
-    const twice = sequence("a", { start: on("x"), steps: [step("1d", { template: t }), step("1d", { template: t })] });
+    const twice = sequence("a", {
+      start: on("x"),
+      steps: [step("1d", { id: "1d", template: t }), step("1d", { id: "1d", template: t })],
+    });
     expect(() => validateSequences([twice])).toThrow("duplicate step id 1d in a");
     const bad = sequence("a", { start: on("x"), steps: [step("1d", { id: "Bad:Id", template: t })] });
     expect(() => validateSequences([bad])).toThrow("invalid step id: Bad:Id in a");
@@ -26,7 +33,7 @@ describe("define", () => {
   test("sequence normalizes stopWhen to an array and defaults mode", () => {
     const q = sequence("welcome", {
       start: on("signup"),
-      steps: [step("1d", { template: t })],
+      steps: [step("1d", { id: "1d", template: t })],
       stopWhen: on("search"),
     });
     expect(q.stopWhen).toEqual([{ kind: "first", event: "search" }]);
@@ -35,8 +42,8 @@ describe("define", () => {
   });
 
   test("validateSequences rejects", () => {
-    const s1 = step("1d", { template: t });
-    const s2 = step("2d", { template: t });
+    const s1 = step("1d", { id: "1d", template: t });
+    const s2 = step("2d", { id: "2d", template: t });
     const bad =
       (opts: Parameters<typeof sequence>[1], id = "a") =>
       () =>
@@ -63,7 +70,7 @@ describe("define", () => {
   });
 
   test("validateSequences accepts a valid set and function stop conditions", () => {
-    const s1 = step("1d", { template: t });
+    const s1 = step("1d", { id: "1d", template: t });
     expect(() =>
       validateSequences([
         sequence("a", {
@@ -76,3 +83,10 @@ describe("define", () => {
     ).not.toThrow();
   });
 });
+
+test("a step without id is refused", () =>
+  expect(() =>
+    validateSequences([
+      sequence("a", { start: on("x"), steps: [{ ...step("1d", { id: "s", template: t }), id: "" }] }),
+    ]),
+  ).toThrow('sequence "a": every step needs an id'));

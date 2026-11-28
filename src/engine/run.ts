@@ -47,17 +47,23 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
       : undefined;
   let email: Awaited<ReturnType<typeof renderTemplate>>;
   try {
-    const rendering = renderTemplate(step, {
-      user,
-      data: candidate.data ?? {},
-      sequence: seq.id,
-      step: step.id,
-      anchor: candidate.anchor,
-      locale: opts.locale?.(user),
-      unsubscribeUrl: unsubscribe,
-      appUrl: opts.appUrl,
-    });
-    email = await withTimeout(rendering, opts.callbackTimeoutMs, "template timed out");
+    const controller = new AbortController();
+    const rendering = renderTemplate(
+      step,
+      {
+        user,
+        data: candidate.data ?? {},
+        sequence: seq.id,
+        step: step.id,
+        anchor: candidate.anchor,
+        locale: opts.locale?.(user),
+        unsubscribeUrl: unsubscribe,
+        appUrl: opts.appUrl,
+        signal: controller.signal,
+      },
+      opts.render,
+    );
+    email = await withTimeout(rendering, opts.callbackTimeoutMs, "template timed out", controller);
   } catch (err) {
     // A broken template will not fix itself on a retry.
     return fail(err, false);
@@ -71,11 +77,13 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
     ? { "List-Unsubscribe": `<${unsubscribe}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }
     : {};
   let result: Awaited<ReturnType<RunOptions["send"]>>;
+  const sending = new AbortController();
   try {
     result = await withTimeout(
-      opts.send({ from: opts.from, to, ...email, headers, idempotencyKey: key }),
+      opts.send({ from: opts.from, to, ...email, headers, idempotencyKey: key }, { signal: sending.signal }),
       opts.sendTimeoutMs,
       "send timed out",
+      sending,
     );
   } catch (err) {
     // After a timeout the email may have left, so it is never retried.

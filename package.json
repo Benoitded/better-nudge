@@ -3,6 +3,29 @@
   "version": "0.1.0",
   "description": "Reconciliation-based reminder emails for Better Auth",
   "license": "MIT",
+  "author": "Benoitded",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Benoitded/better-nudge.git"
+  },
+  "homepage": "https://github.com/Benoitded/better-nudge#readme",
+  "bugs": {
+    "url": "https://github.com/Benoitded/better-nudge/issues"
+  },
+  "keywords": [
+    "better-auth",
+    "email",
+    "reminders",
+    "lifecycle",
+    "drip"
+  ],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -24,28 +47,28 @@
       "types": "./dist/react/index.d.mts",
       "import": "./dist/react/index.mjs"
     },
-    "./react/styles.css": "./dist/react/styles.css"
+    "./react/styles.css": "./dist/react/styles.css",
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsdown",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit && tsdown && tsc --noEmit -p tsconfig.exact.json",
-    "lint": "biome check ."
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.examples.json && tsdown && tsc --noEmit -p tsconfig.exact.json",
+    "lint": "biome check .",
+    "check:exports": "publint && attw --pack . --profile esm-only --exclude-entrypoints ./react/styles.css",
+    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
   },
   "peerDependencies": {
-    "@react-email/render": "*",
     "better-auth": ">=1.7.0 <2",
     "react": ">=18"
   },
   "peerDependenciesMeta": {
     "react": {
       "optional": true
-    },
-    "@react-email/render": {
-      "optional": true
     }
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
     "@biomejs/biome": "^2.6.9",
     "@electric-sql/pglite": "^0.5.17",
     "@testing-library/dom": "^10.4.2",
@@ -57,10 +80,12 @@
     "happy-dom": "^21.0.4",
     "kysely": "0.29.9",
     "kysely-pglite-dialect": "1.4.0",
+    "publint": "^0.3.25",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tsdown": "^0.23.7",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
-  }
+  },
+  "packageManager": "pnpm@12.8.1"
 }

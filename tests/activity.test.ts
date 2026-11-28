@@ -6,11 +6,15 @@ import type { NudgeOptions } from "../src/types";
 import { makePgAuth } from "./helpers/pgAuth";
 
 const options: NudgeOptions = {
+  clientEvents: ["viewed", "search"],
   secret: "test-nudge-secret-test-nudge-secret",
   from: "test@example.com",
   send: async () => {},
   sequences: [
-    sequence("a", { start: on("signup"), steps: [step("1d", { template: () => ({ subject: "s", text: "t" }) })] }),
+    sequence("a", {
+      start: on("signup"),
+      steps: [step("1d", { id: "1d", template: () => ({ subject: "s", text: "t" }) })],
+    }),
   ],
 };
 
@@ -70,18 +74,26 @@ describe("activity recording", () => {
       .getSetCookie()
       .map((c) => c.split(";")[0])
       .join("; ");
-    const post = (event: string) =>
+    const post = (event: string, data?: unknown) =>
       h.auth.handler(
         new Request("http://localhost:3000/api/auth/nudge/track", {
           method: "POST",
           headers: { "content-type": "application/json", cookie },
-          body: JSON.stringify({ event }),
+          body: JSON.stringify({ event, data }),
         }),
       );
     expect((await post("viewed")).status).toBe(200);
     expect((await store.getActivity(response.user.id, "viewed"))?.count).toBe(1);
     expect((await post("login")).status).toBe(400);
-    expect((await post("Bad:Name")).status).toBe(400);
+    const badName = await post("Bad:Name");
+    expect(badName.status).toBe(400);
+    expect(await badName.json()).toEqual({ error: expect.any(String) });
+    const outside = await post("purchase");
+    expect(outside.status).toBe(403);
+    expect(await outside.json()).toEqual({ error: "event not allowed from the client" });
+    const big = await post("search", { blob: "x".repeat(5000) });
+    expect(big.status).toBe(400);
+    expect(await big.json()).toEqual({ error: "data too large (max 4 KB)" });
 
     // A database error is a 500 that does not leak the driver's message.
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});

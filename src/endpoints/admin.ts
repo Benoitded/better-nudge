@@ -26,7 +26,7 @@ const int = (v: unknown, fallback: number, min: number, max: number) => {
  * @returns The endpoints, keyed as they appear on `auth.api`.
  */
 export function adminEndpoints(options: NudgeOptions) {
-  const isAdmin = options.isAdmin ?? ((u: NudgeUser) => u.role === "admin");
+  const isAdmin = options.isAdmin ?? ((u: NudgeUser) => (u.role ?? "").split(",").includes("admin"));
   // Written once: 401 comes from sessionMiddleware, 403 from here.
   const adminOnly = createAuthMiddleware({ use: [sessionMiddleware] }, async (ctx) => {
     if (!isAdmin(ctx.context.session.user as unknown as NudgeUser)) throw refuse("FORBIDDEN", "forbidden");
@@ -74,17 +74,23 @@ export function adminEndpoints(options: NudgeOptions) {
           )
         : undefined;
     try {
-      const rendering = renderTemplate(step, {
-        user,
-        data,
-        sequence: seq.id,
-        step: step.id,
-        anchor: new Date(),
-        locale: options.locale?.(user),
-        unsubscribeUrl: unsubscribe,
-        appUrl: opts.appUrl,
-      });
-      const email = await withTimeout(rendering, opts.callbackTimeoutMs, "template timed out");
+      const controller = new AbortController();
+      const rendering = renderTemplate(
+        step,
+        {
+          user,
+          data,
+          sequence: seq.id,
+          step: step.id,
+          anchor: new Date(),
+          locale: options.locale?.(user),
+          unsubscribeUrl: unsubscribe,
+          appUrl: opts.appUrl,
+          signal: controller.signal,
+        },
+        options.render,
+      );
+      const email = await withTimeout(rendering, opts.callbackTimeoutMs, "template timed out", controller);
       return { email, admin, opts };
     } catch (err) {
       throw refuse("UNPROCESSABLE_ENTITY", err instanceof Error ? err.message : String(err));
@@ -171,18 +177,25 @@ export function adminEndpoints(options: NudgeOptions) {
       async (ctx) => {
         const { email, admin, opts } = await build(ctx, true);
         try {
+          const sending = new AbortController();
           const result = await withTimeout(
-            opts.send({
-              from: opts.from,
-              to: admin.email,
-              subject: `[test] ${email.subject}`,
-              html: email.html,
-              text: email.text,
-              headers: {},
-              idempotencyKey: `test:${crypto.randomUUID()}`,
-            }),
+            opts.send(
+              {
+                from: opts.from,
+                to: admin.email,
+                subject: `[test] ${email.subject}`,
+                html: email.html,
+                text: email.text,
+                replyTo: email.replyTo,
+                tags: email.tags,
+                headers: {},
+                idempotencyKey: `test:${crypto.randomUUID()}`,
+              },
+              { signal: sending.signal },
+            ),
             opts.sendTimeoutMs,
             "send timed out",
+            sending,
           );
           return { ok: true as const, id: result?.id };
         } catch (err) {

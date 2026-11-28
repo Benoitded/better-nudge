@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "paths": { "better-nudge": ["./src/index.ts"], "better-nudge/*": ["./src/*"] } },
+  "include": ["examples"],
+  "exclude": []
+}

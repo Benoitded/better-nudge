@@ -21,12 +21,14 @@ export const auth = betterAuth({
           start: on("signup"),
           steps: [
             step("5d", {
+              id: "5d",
               template: ({ user, unsubscribeUrl }) => ({
                 subject: "Three tips to get started",
                 html: `<p>Hi ${escapeHtml(user.name ?? "")},</p><p>...</p><a href="${unsubscribeUrl}">Unsubscribe</a>`,
               }),
             }),
             step("10d", {
+              id: "10d",
               template: ({ unsubscribeUrl }) => ({
                 subject: "Create your first alert",
                 html: `<p>...</p><a href="${unsubscribeUrl}">Unsubscribe</a>`,
@@ -41,6 +43,7 @@ export const auth = betterAuth({
           start: last("search"),
           steps: [
             step("10d", {
+              id: "10d",
               template: ({ unsubscribeUrl }) => ({
                 subject: "We miss you",
                 html: `<p>...</p><a href="${unsubscribeUrl}">Unsubscribe</a>`,

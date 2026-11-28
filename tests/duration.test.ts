@@ -9,7 +9,9 @@ test("parses hours, days, weeks", () => {
 });
 
 test("rejects bad input", () => {
-  for (const bad of ["", "5", "d", "-1d", "5m", "5 d", "0d"]) {
+  for (const bad of ["", "5", "d", "-1d", "5s", "5 d", "0d"]) {
     expect(() => parseDuration(bad)).toThrow(`invalid duration: ${bad}`);
   }
 });
+
+test("minutes parse", () => expect(parseDuration("15m")).toBe(900_000));

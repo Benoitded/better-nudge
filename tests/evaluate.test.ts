@@ -12,7 +12,8 @@ const DAY = 24 * HOUR;
 const ago = (ms: number) => new Date(NOW.getTime() - ms);
 
 const tpl = () => ({ subject: "s", text: "t" });
-const mk = (after: `${number}d`, category: Category = "marketing") => step(after, { template: tpl, category });
+const mk = (after: `${number}d`, category: Category = "marketing") =>
+  step(after, { id: after, template: tpl, category });
 
 const welcome = sequence("welcome", { start: on("signup"), steps: [mk("5d"), mk("10d")], stopWhen: on("search") });
 const paused = sequence("paused", { start: last("search"), steps: [mk("10d")] });

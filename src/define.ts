@@ -23,19 +23,19 @@ export const last = (event: string): Trigger => ({ kind: "last", event });
 /**
  * Defines one email of a sequence.
  * @param after - Delay after the anchor, such as "5d".
- * @param opts - The template, the step id (default: `after`), the category (default "marketing") and optional preview data.
+ * @param opts - The step id, the template, the category (default "marketing") and optional preview data.
  * @returns The step definition with its delay in milliseconds.
  */
-export function step(
+export function step<D = Record<string, unknown>>(
   after: Duration,
-  opts: { id?: string; template: Template; category?: Category; preview?: Record<string, unknown> },
+  opts: { id: string; template: Template<D>; category?: Category; preview?: Record<string, unknown> },
 ): StepDef {
   return {
     // The id is part of the send key: a stable id lets steps be inserted or removed without resending.
-    id: opts.id ?? after,
+    id: opts.id,
     after,
     afterMs: parseDuration(after),
-    template: opts.template,
+    template: opts.template as Template,
     category: opts.category ?? "marketing",
     preview: opts.preview,
   };
@@ -79,6 +79,7 @@ export function validateSequences(seqs: SequenceDef[]): void {
     if (!s.start === !s.candidates) throw new ValidationError(`${s.id} needs exactly one of start or candidates`);
     const stepIds = new Set<string>();
     for (const [i, st] of s.steps.entries()) {
+      if (!st.id) throw new ValidationError(`sequence "${s.id}": every step needs an id`);
       if (!NAME_RE.test(st.id)) throw new ValidationError(`invalid step id: ${st.id} in ${s.id}`);
       if (stepIds.has(st.id)) throw new ValidationError(`duplicate step id ${st.id} in ${s.id}`);
       stepIds.add(st.id);

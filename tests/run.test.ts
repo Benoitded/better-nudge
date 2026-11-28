@@ -44,7 +44,7 @@ function seqFor(
 ): SequenceDef {
   return sequence(id, {
     candidates: async () => users.map((userId) => ({ userId, anchor: ANCHOR })),
-    steps: [step("5d", { template: o.template ?? tpl, category: o.category })],
+    steps: [step("5d", { id: "5d", template: o.template ?? tpl, category: o.category })],
     mode: o.mode ?? "live",
   });
 }
@@ -68,7 +68,6 @@ beforeEach(() => {
 afterEach(() => {
   info.mockRestore();
   error.mockRestore();
-  vi.doUnmock("@react-email/render");
 });
 
 describe("runNudges", () => {
@@ -121,7 +120,7 @@ describe("runNudges", () => {
     const id = await makeUser();
     const send = okSend();
     const candidates = async () => [{ userId: id, anchor: ANCHOR }];
-    const mk = (after: "2d" | "5d" | "10d") => step(after, { template: tpl });
+    const mk = (after: "2d" | "5d" | "10d") => step(after, { id: after, template: tpl });
     const before = sequence("run-insert", { candidates, steps: [mk("5d"), mk("10d")], mode: "live" });
     await run([before], send);
     expect(send).toHaveBeenCalledTimes(1);
@@ -269,7 +268,7 @@ describe("runNudges", () => {
     const send = okSend();
     const seq = sequence("run-elig-hangs", {
       candidates: async () => [{ userId: id, anchor: ANCHOR }],
-      steps: [step("5d", { template: tpl })],
+      steps: [step("5d", { id: "5d", template: tpl })],
       stillEligible: () => new Promise(() => {}),
       mode: "live",
     });
@@ -283,7 +282,7 @@ describe("runNudges", () => {
   it("a candidates() that never resolves fails its sequence with candidates timed out", async () => {
     const seq = sequence("run-cand-hangs", {
       candidates: () => new Promise(() => {}),
-      steps: [step("5d", { template: tpl })],
+      steps: [step("5d", { id: "5d", template: tpl })],
       mode: "live",
     });
     const report = await run([seq], okSend(), { callbackTimeoutMs: 50 });
@@ -295,7 +294,7 @@ describe("runNudges", () => {
     const send = okSend();
     const seq = sequence("run-now-anchor", {
       candidates: async ({ now }) => [{ userId: id, anchor: new Date(now.getTime() - 7 * DAY) }],
-      steps: [step("7d", { template: tpl, category: "transactional" })],
+      steps: [step("7d", { id: "7d", template: tpl, category: "transactional" })],
       mode: "live",
     });
     await run([seq], send);
@@ -310,7 +309,7 @@ describe("runNudges", () => {
     const send = okSend();
     const seq = sequence("run-reread", {
       start: last("run_reread"),
-      steps: [step("10d", { template: tpl })],
+      steps: [step("10d", { id: "10d", template: tpl })],
       // Runs right before the send: the person comes back in between.
       stillEligible: async ({ userId }) => {
         await store.upsertActivity(userId, "run_reread", new Date(NOW.getTime() - HOUR));
@@ -352,10 +351,7 @@ describe("runNudges", () => {
     });
   });
 
-  it("a react template without @react-email/render fails with the install message (Review Focus 3)", async () => {
-    vi.doMock("@react-email/render", () => {
-      throw new Error("Cannot find module '@react-email/render'");
-    });
+  it("a react template without a render option fails with the render message", async () => {
     const id = await makeUser();
     const send = okSend();
     const template: Template = () => ({ subject: "React", react: { type: "div" } }) as EmailContent;
@@ -364,20 +360,56 @@ describe("runNudges", () => {
     expect(await store.findSend(liveKey("run-react-missing", id))).toMatchObject({
       status: "failed",
       retryable: false,
-      error: "install @react-email/render to use react templates",
+      error: "pass a render option to use react templates",
     });
   });
 
-  it("a react template is rendered to html and text by @react-email/render", async () => {
-    const render = vi.fn(async (_el: unknown, o?: { plainText?: boolean }) => (o?.plainText ? "plain" : "<p>html</p>"));
-    vi.doMock("@react-email/render", () => ({ render }));
+  it("the render option turns react into html", async () => {
+    const render = vi.fn(async () => "<p>hi</p>");
     const id = await makeUser();
     const send = okSend();
     const element = { type: "div" };
     const template: Template = () => ({ subject: "React", react: element });
-    await run([seqFor("run-react", [id], { template })], send);
-    expect(send.mock.calls[0][0]).toMatchObject({ html: "<p>html</p>", text: "plain" });
+    await run([seqFor("run-react", [id], { template })], send, { render });
+    expect(send.mock.calls[0][0]).toMatchObject({ html: "<p>hi</p>" });
+    expect(send.mock.calls[0][0]).not.toHaveProperty("react");
     expect(render).toHaveBeenCalledWith(element);
+  });
+
+  it("replyTo and tags reach send", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const template: Template = () => ({ subject: "s", text: "t", replyTo: "a@b.co", tags: { kind: "welcome" } });
+    await run([seqFor("run-reply", [id], { template })], send);
+    expect(send.mock.calls[0][0]).toMatchObject({ replyTo: "a@b.co", tags: { kind: "welcome" } });
+  });
+
+  it("send receives a signal aborted on timeout; the row is failed, not retryable", async () => {
+    const id = await makeUser();
+    let seen: AbortSignal | undefined;
+    const send = vi.fn<Send>((_, { signal }) => {
+      seen = signal;
+      return new Promise<never>(() => {});
+    });
+    const report = await run([seqFor("run-send-abort", [id])], send, { sendTimeoutMs: 50 });
+    expect(seen?.aborted).toBe(true);
+    expect(report.perSequence["run-send-abort"].failed).toBe(1);
+    expect(await store.findSend(liveKey("run-send-abort", id))).toMatchObject({
+      status: "failed",
+      retryable: false,
+      error: "send timed out",
+    });
+  });
+
+  it("a template receives a signal aborted on timeout", async () => {
+    const id = await makeUser();
+    let seen: AbortSignal | undefined;
+    const template: Template = ({ signal }) => {
+      seen = signal;
+      return new Promise<never>(() => {});
+    };
+    await run([seqFor("run-tpl-abort", [id], { template })], okSend(), { callbackTimeoutMs: 50 });
+    expect(seen?.aborted).toBe(true);
   });
 
   it("maxPerRun 2 with 5 due: 2 sent, tripped", async () => {
@@ -461,7 +493,7 @@ describe("runNudges", () => {
     const send = okSend();
     const seq = sequence("run-elig-throws", {
       candidates: async () => [bad, good, bad2].map((userId) => ({ userId, anchor: ANCHOR })),
-      steps: [step("5d", { template: tpl })],
+      steps: [step("5d", { id: "5d", template: tpl })],
       stillEligible: ({ userId }) => {
         if (userId !== good) throw new Error("boom");
         return true;
@@ -485,7 +517,7 @@ describe("runNudges", () => {
       candidates: async () => {
         throw new Error("crm down");
       },
-      steps: [step("5d", { template: tpl })],
+      steps: [step("5d", { id: "5d", template: tpl })],
       mode: "live",
     });
     const report = await run([broken, seqFor("run-cand-next", [id])], send);
@@ -540,7 +572,7 @@ describe("runNudges", () => {
       candidates: async () => {
         throw new Error("nope");
       },
-      steps: [step("5d", { template: tpl })],
+      steps: [step("5d", { id: "5d", template: tpl })],
       mode: "live",
     });
     const report = await run([broken], okSend());

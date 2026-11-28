@@ -12,7 +12,10 @@ const options: NudgeOptions = {
   from: "test@example.com",
   send: async () => {},
   sequences: [
-    sequence("a", { start: on("signup"), steps: [step("1d", { template: () => ({ subject: "s", text: "t" }) })] }),
+    sequence("a", {
+      start: on("signup"),
+      steps: [step("1d", { id: "1d", template: () => ({ subject: "s", text: "t" }) })],
+    }),
   ],
 };
 

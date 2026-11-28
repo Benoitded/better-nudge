@@ -1,7 +1,7 @@
 import { mergeSchema } from "better-auth/db";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { track } from "./activity";
-import { validateSequences } from "./define";
+import { NAME_RE, ValidationError, validateSequences } from "./define";
 import { adminEndpoints } from "./endpoints/admin";
 import { runEndpoints } from "./endpoints/run";
 import { trackEndpoints } from "./endpoints/track";
@@ -10,6 +10,7 @@ import { nudgeSchema } from "./schema";
 import { createStore } from "./store";
 import type { NudgeOptions } from "./types";
 
+const RESERVED_EVENTS = new Set(["signup", "login", "email_verified"]);
 const logFailure = (what: string, err: unknown) => console.error(`[better-nudge] could not record ${what}`, err);
 
 /**
@@ -21,6 +22,13 @@ export function nudge(options: NudgeOptions) {
   if (typeof options.secret !== "string" || options.secret.length < 32) {
     throw new Error("nudge secret must be at least 32 characters");
   }
+  if (options.cronSecret !== undefined && (typeof options.cronSecret !== "string" || options.cronSecret.length < 16)) {
+    throw new Error("nudge cronSecret must be at least 16 characters");
+  }
+  for (const e of options.clientEvents ?? []) {
+    if (!NAME_RE.test(e)) throw new ValidationError(`invalid event name: ${e}`);
+    if (RESERVED_EVENTS.has(e)) throw new ValidationError(`clientEvents cannot contain reserved event ${e}`);
+  }
   validateSequences(options.sequences);
   return {
     id: "nudge",
@@ -28,7 +36,7 @@ export function nudge(options: NudgeOptions) {
     schema: mergeSchema(structuredClone(nudgeSchema), options.schema),
     options,
     endpoints: {
-      ...trackEndpoints(),
+      ...trackEndpoints(options),
       ...unsubscribeEndpoints(options),
       ...runEndpoints(options),
       ...adminEndpoints(options),

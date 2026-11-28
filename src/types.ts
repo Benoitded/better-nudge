@@ -1,7 +1,7 @@
 import type { InferOptionSchema } from "better-auth/types";
 import type { nudgeSchema } from "./schema";
 
-export type Duration = `${number}${"h" | "d" | "w"}`;
+export type Duration = `${number}${"m" | "h" | "d" | "w"}`;
 export type Category = "marketing" | "transactional";
 export type Mode = "off" | "dry_run" | "live";
 export type SendStatus = "claimed" | "sent" | "failed" | "dry_run";
@@ -30,10 +30,15 @@ export interface EmailContent {
   html?: string;
   text?: string;
   react?: unknown;
+  replyTo?: string;
+  tags?: Record<string, string>;
 }
-export interface TemplateContext {
+export interface TemplateContext<D = Record<string, unknown>> {
   user: NudgeUser;
-  data: Record<string, unknown>;
+  /** The candidate's data; partial because a preview or an older row may lack a field. */
+  data: Partial<D>;
+  /** Aborted when the template times out. */
+  signal: AbortSignal;
   sequence: string;
   /** The step id. */
   step: string;
@@ -42,7 +47,7 @@ export interface TemplateContext {
   unsubscribeUrl?: string;
   appUrl: string;
 }
-export type Template = (ctx: TemplateContext) => EmailContent | Promise<EmailContent>;
+export type Template<D = Record<string, unknown>> = (ctx: TemplateContext<D>) => EmailContent | Promise<EmailContent>;
 
 export interface Trigger {
   kind: "first" | "last";
@@ -57,9 +62,10 @@ export type CandidateInput = Omit<Candidate, "anchor"> & { anchor: Date | string
 export type StopFn = (c: Candidate & { user: NudgeUser }) => boolean | Promise<boolean>;
 
 export interface StepDef {
-  /** Stable id, part of the send key (default: `after`). */
+  /** Stable id, part of the send key. */
   id: string;
   after: Duration;
+  /** @internal */
   afterMs: number;
   template: Template;
   category: Category;
@@ -82,14 +88,28 @@ export interface OutgoingEmail {
   subject: string;
   html?: string;
   text?: string;
+  replyTo?: string;
+  tags?: Record<string, string>;
   headers: Record<string, string>;
   idempotencyKey: string;
 }
+/** What `send` receives next to the email. */
+export interface SendContext {
+  /** Aborted when the send times out (the email may still have left: it is never retried). */
+  signal: AbortSignal;
+}
 export interface NudgeOptions {
+  /** Signs the unsubscribe links (32+ characters). */
   secret: string;
+  /** Bearer token of the cron route GET or POST /nudge/run (16+ characters). Without it the route is disabled. */
+  cronSecret?: string;
+  /** Events the browser may send to POST /nudge/track (default none). The reserved ones cannot be listed. */
+  clientEvents?: string[];
   from: string;
   // biome-ignore lint/suspicious/noConfusingVoidType: a send callback may return nothing
-  send: (email: OutgoingEmail) => Promise<{ id?: string } | void>;
+  send: (email: OutgoingEmail, ctx: SendContext) => Promise<{ id?: string } | void>;
+  /** Turns the `react` of a template into html, for example React Email's `render`. Required for react templates. */
+  render?: (node: unknown) => string | Promise<string>;
   sequences: SequenceDef[];
   grace?: Duration;
   dailyBudget?: number;

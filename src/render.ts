@@ -1,45 +1,47 @@
-import type { StepDef, TemplateContext } from "./types";
+import type { EmailContent, NudgeOptions, StepDef, TemplateContext } from "./types";
 
 /** The rejection of withTimeout, so the run can tell a timeout (never retried) from a provider error. */
 export class TimeoutError extends Error {}
 
 /**
- * Renders a step's template. A `react` element without html goes through `@react-email/render`, loaded only then.
+ * Renders a step's template. A `react` node without html goes through the `render` option (the text is not derived: pass
+ * `text` yourself).
  * @param step - The step.
  * @param ctx - The template context.
- * @returns The subject and at least one of html and text.
- * @throws Error "install @react-email/render to use react templates" or "template returned no body".
+ * @param render - The `render` option.
+ * @returns The subject, at least one of html and text, and the optional replyTo and tags.
+ * @throws Error "pass a render option to use react templates" or "template returned no body".
  */
 export async function renderTemplate(
   step: StepDef,
   ctx: TemplateContext,
-): Promise<{ subject: string; html?: string; text?: string }> {
-  let { subject, html, text, react } = await step.template(ctx);
-  if (react != null && !html) {
-    let render: typeof import("@react-email/render").render;
-    try {
-      ({ render } = await import("@react-email/render"));
-    } catch {
-      throw new Error("install @react-email/render to use react templates");
-    }
-    html = await render(react as never);
-    text ||= await render(react as never, { plainText: true });
+  render?: NudgeOptions["render"],
+): Promise<EmailContent & { subject: string }> {
+  const { react, ...email } = await step.template(ctx);
+  if (react != null && !email.html) {
+    if (!render) throw new Error("pass a render option to use react templates");
+    email.html = await render(react);
   }
-  if (!html && !text) throw new Error("template returned no body");
-  return { subject, html, text };
+  if (!email.html && !email.text) throw new Error("template returned no body");
+  return email;
 }
 
 /**
- * Rejects with a TimeoutError when `p` has not settled after `ms`; the timer is cleared either way.
+ * Rejects with a TimeoutError when `p` has not settled after `ms`, aborting `controller` first; the timer is cleared
+ * either way.
  * @param p - The promise.
  * @param ms - The delay in milliseconds.
  * @param message - The error message.
+ * @param controller - Aborted on expiry (optional).
  * @returns The promise's value.
  */
-export function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number, message: string, controller?: AbortController): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TimeoutError(message)), ms);
+    timer = setTimeout(() => {
+      controller?.abort();
+      reject(new TimeoutError(message));
+    }, ms);
   });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }

@@ -10,7 +10,7 @@ It never sends the same email twice, never nudges someone who already did the th
 npm install better-nudge
 ```
 
-Peers: `better-auth >=1.7.0 <2`. Optional: `react >=18` (the admin) and `@react-email/render` (templates that return `react`).
+Peers: `better-auth >=1.7.0 <2`. Optional: `react >=18` (the admin).
 
 ## Quick start
 
@@ -69,7 +69,7 @@ const tips: Template = ({ user, unsubscribeUrl, appUrl }) => ({
 });
 ```
 
-The context is `{ user, data, sequence, step, anchor, locale, unsubscribeUrl, appUrl }`, where `step` is the step id. Return `react` (instead of `html`) with `@react-email/render` installed and the plugin renders both html and text. `unsubscribeUrl` is set for `marketing` steps; put it in the body, the `List-Unsubscribe` headers are added for you.
+The context is `{ user, data, sequence, step, anchor, locale, unsubscribeUrl, appUrl, signal }`, where `step` is the step id. Return `react` (instead of `html`) and pass a `render` option (for example `render` from `@react-email/render`): the plugin turns the node into html, and you give `text` yourself. `signal` aborts when the template or the send times out; `send(email, { signal })` receives it too. A template may also return `replyTo` and `tags`, forwarded to `send`. `unsubscribeUrl` is set for `marketing` steps; put it in the body, the `List-Unsubscribe` headers are added for you.
 
 Then run it on a schedule (see [Cron](#cron)) and watch the plan in the [admin](#admin).
 

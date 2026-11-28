@@ -20,19 +20,24 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 /**
- * The cron endpoint: POST /nudge/run with `Authorization: Bearer <secret>`.
+ * The run endpoints: the cron route (GET or POST /nudge/run, `Authorization: Bearer <cronSecret>`, no body) and the
+ * same run for the server's own code (`auth.api.nudgeRun()`, no URL, no header).
  * @param options - The nudge options.
  * @returns The endpoints, keyed as they appear on `auth.api`.
  */
 export function runEndpoints(options: NudgeOptions) {
   return {
-    nudgeRun: createAuthEndpoint("/nudge/run", { method: "POST" }, async (ctx) => {
+    nudgeCron: createAuthEndpoint("/nudge/run", { method: ["GET", "POST"] }, async (ctx) => {
+      if (!options.cronSecret) throw refuse("UNAUTHORIZED", "cron route disabled: set cronSecret");
       const header = ctx.headers?.get("authorization") ?? "";
       const [scheme, token] = header.split(/ (.*)/s);
-      if (scheme?.toLowerCase() !== "bearer" || !token || !safeEqual(token, options.secret)) {
+      if (scheme?.toLowerCase() !== "bearer" || !token || !safeEqual(token, options.cronSecret)) {
         throw refuse("UNAUTHORIZED", "unauthorized");
       }
       return runNudges(createStore(ctx.context.adapter), resolveRequest(options, ctx));
     }),
+    nudgeRun: createAuthEndpoint.serverOnly({ method: "POST" }, async (ctx) =>
+      runNudges(createStore(ctx.context.adapter), resolveRequest(options, ctx)),
+    ),
   };
 }
