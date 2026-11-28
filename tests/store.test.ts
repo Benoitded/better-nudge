@@ -6,7 +6,7 @@ import { on, sequence, step } from "../src/define";
 import { nudge } from "../src/plugin";
 import { type Activity, backfill, createStore, type NewSend, type Store } from "../src/store";
 import type { NudgeOptions } from "../src/types";
-import { makePgAuth } from "./helpers/pgAuth";
+import { makeAuth } from "./helpers/makeAuth";
 
 const options: NudgeOptions = {
   secret: "test-nudge-secret-test-nudge-secret",
@@ -26,7 +26,7 @@ let close: () => Promise<void>;
 let n = 0;
 
 beforeAll(async () => {
-  const pg = await makePgAuth(options);
+  const pg = await makeAuth(options);
   adapter = pg.adapter;
   close = pg.close;
   store = createStore(adapter);
@@ -81,7 +81,7 @@ function newSend(userId: string, key: string, patch: Partial<NewSend> = {}): New
   };
 }
 
-describe("pglite", () => {
+describe.skipIf(process.env.NUDGE_TEST_DB === "sqlite")("pglite", () => {
   it("pglite enforces unique key", async () => {
     const userId = await makeUser();
     const data = { key: `dup:${userId}`, userId, scope: "all", createdAt: new Date() };

@@ -3,10 +3,11 @@ import { last, sequence, step } from "../src/define";
 import { resolveOptions, sendKey } from "../src/engine/evaluate";
 import { runNudges } from "../src/engine/run";
 import { nudge } from "../src/plugin";
+import { postmark, resend } from "../src/providers";
 import { createStore, type Store } from "../src/store";
 import type { Category, EmailContent, NudgeOptions, OutgoingEmail, SequenceDef, Template } from "../src/types";
 import { verifyUnsubscribe } from "../src/unsubscribe";
-import { makePgAuth } from "./helpers/pgAuth";
+import { makeAuth } from "./helpers/makeAuth";
 
 const NOW = new Date("2026-06-01T12:00:00.000Z");
 const HOUR = 3_600_000;
@@ -20,7 +21,7 @@ const base: NudgeOptions = {
   send: async () => {},
   sequences: [],
 };
-const h = await makePgAuth(base);
+const h = await makeAuth(base);
 afterAll(() => h.close());
 const store = createStore(h.adapter);
 
@@ -139,9 +140,130 @@ describe("runNudges", () => {
     expect([a.locked, b.locked].filter(Boolean)).toHaveLength(1);
     expect(send).toHaveBeenCalledTimes(1);
     const locked = a.locked ? a : b;
-    expect(locked).toMatchObject({ locked: true, tripped: false, perSequence: {}, stuck: 0, purged: 0 });
+    expect(locked).toMatchObject({ locked: true, tripped: false, perSequence: {} });
+    expect(locked.stuck).toBeUndefined();
+    expect(locked.purged).toBeUndefined();
     // The lock was released: the next run evaluates.
     expect((await run([seq], send, {}, later(HOUR))).locked).toBeUndefined();
+  });
+
+  it("two runs past the lock claim each row once: one sends, the other finds it already_sent", async () => {
+    const users = [await makeUser(), await makeUser(), await makeUser()];
+    const send = okSend();
+    const seq = seqFor("run-claim-race", users);
+    const spy = vi.spyOn(store, "acquireLock").mockResolvedValue(true);
+    try {
+      const [a, b] = await Promise.all([run([seq], send, { dailyBudget: 5 }), run([seq], send, { dailyBudget: 5 })]);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(new Set(send.mock.calls.map((c) => c[0].to)).size).toBe(3);
+      const sent = a.perSequence["run-claim-race"].sent + b.perSequence["run-claim-race"].sent;
+      const skipped =
+        (a.perSequence["run-claim-race"].skipped.already_sent ?? 0) +
+        (b.perSequence["run-claim-race"].skipped.already_sent ?? 0);
+      expect([sent, skipped]).toEqual([3, 3]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("the lock heartbeat: a run whose rows outlast the stale margin is not taken over", async () => {
+    const [a, b] = [await makeUser(), await makeUser()];
+    let clock = Date.now();
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    let second: Awaited<ReturnType<typeof run>> | undefined;
+    const send = vi.fn<Send>(async () => {
+      if (send.mock.calls.length === 1) {
+        // The first row takes 99s: the second still starts inside maxRunMs (100s).
+        clock += 99_000;
+      } else {
+        // The second row takes 70s: 169s after the start, past the 160s stale margin, but 70s after the heartbeat.
+        clock += 70_000;
+        second = await run(
+          [seqFor("run-beat-b", [b])],
+          okSend(),
+          { maxRunMs: 100_000 },
+          new Date(NOW.getTime() + 169_000),
+        );
+      }
+      return { id: "re_1" };
+    });
+    try {
+      const first = await run([seqFor("run-beat", [a, b])], send, { maxRunMs: 100_000, dailyBudget: 5 });
+      expect(first.perSequence["run-beat"].sent).toBe(2);
+      expect(second?.locked).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("the heartbeat is throttled: 1000 skipped rows cause a handful of refreshes", async () => {
+    const spy = vi.spyOn(store, "refreshLock");
+    const ids = Array.from({ length: 1000 }, (_, i) => `beat-skip-${i}`);
+    try {
+      const report = await run([seqFor("run-beat-skip", ids)], okSend());
+      expect(Object.values(report.perSequence["run-beat-skip"].skipped).reduce((a, b) => a + b, 0)).toBe(1000);
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(5);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a postmark 503 or a network error fails the row, not retryable, with no second call; a resend 503 is retried", async () => {
+    const [a, b, c] = [await makeUser(), await makeUser(), await makeUser()];
+    const answer = (status: number) =>
+      vi.fn(async () => new Response(JSON.stringify({ Message: "unavailable", message: "unavailable" }), { status }));
+    const cases = [
+      { id: a, seq: "run-pm-503", f: answer(503), send: (f: typeof fetch) => postmark({ serverToken: "t", fetch: f }) },
+      {
+        id: b,
+        seq: "run-pm-net",
+        f: vi.fn(async () => Promise.reject(new TypeError("fetch failed"))),
+        send: (f: typeof fetch) => postmark({ serverToken: "t", fetch: f }),
+      },
+      { id: c, seq: "run-re-503", f: answer(503), send: (f: typeof fetch) => resend({ apiKey: "x", fetch: f }) },
+    ];
+    for (const x of cases) {
+      const seq = seqFor(x.seq, [x.id]);
+      const send = x.send(x.f as unknown as typeof fetch);
+      await run([seq], send);
+      await run([seq], send, {}, later(HOUR));
+    }
+    expect(await store.findSend(liveKey("run-pm-503", a))).toMatchObject({
+      status: "failed",
+      retryable: false,
+      attempts: 1,
+    });
+    expect(await store.findSend(liveKey("run-pm-net", b))).toMatchObject({
+      status: "failed",
+      retryable: false,
+      attempts: 1,
+    });
+    expect(await store.findSend(liveKey("run-re-503", c))).toMatchObject({
+      status: "failed",
+      retryable: true,
+      attempts: 2,
+    });
+    expect(cases.map((x) => x.f.mock.calls.length)).toEqual([1, 1, 2]);
+  });
+
+  it("a stuck count or a purge that fails leaves that report field undefined, not 0", async () => {
+    const broken: Store = {
+      ...store,
+      countStuck: async () => {
+        throw new Error("count failed");
+      },
+      purgeSends: async () => {
+        throw new Error("purge failed");
+      },
+    };
+    const report = await run([], okSend(), { retention: "30d" }, NOW, broken);
+    expect(report.stuck).toBeUndefined();
+    expect(report.purged).toBeUndefined();
+    expect(error).toHaveBeenCalledWith("[better-nudge] counting stuck rows failed: count failed");
+    expect(error).toHaveBeenCalledWith("[better-nudge] retention purge failed: purge failed");
+    const onlyPurge = await run([], okSend(), { retention: "30d" }, NOW, { ...store, purgeSends: broken.purgeSends });
+    expect(onlyPurge.stuck).toBeTypeOf("number");
+    expect(onlyPurge.purged).toBeUndefined();
   });
 
   it("a stale lock is taken over, a fresh one is not", async () => {
@@ -574,8 +696,10 @@ describe("runNudges", () => {
   it("testRecipient replaces the recipient, in the email and the row", async () => {
     const id = await makeUser();
     const send = okSend();
-    await run([seqFor("run-test-to", [id])], send, { testRecipient: "qa@example.com" });
-    expect(send.mock.calls[0][0].to).toBe("qa@example.com");
+    // A stray to (or from) in the template's result must not bypass testRecipient.
+    const template = (() => ({ subject: "Hello", text: "Body", to: "real@example.com", from: "x@y.co" })) as Template;
+    await run([seqFor("run-test-to", [id], { template })], send, { testRecipient: "qa@example.com" });
+    expect(send.mock.calls[0][0]).toMatchObject({ to: "qa@example.com", from: "test@example.com" });
     expect(await store.findSend(liveKey("run-test-to", id))).toMatchObject({ to: "qa@example.com" });
   });
 

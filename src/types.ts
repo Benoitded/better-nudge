@@ -146,7 +146,8 @@ export interface NudgeOptions {
   };
   appUrl?: string;
   isAdmin?: (user: NudgeUser) => boolean;
-  unsubscribe?: { redirectTo?: string };
+  /** `locale` is the language of the built-in unsubscribe page (default "en"). */
+  unsubscribe?: { redirectTo?: string; locale?: "en" | "fr" };
   testRecipient?: string;
   /** Renames the plugin's tables or columns, like any Better Auth plugin: `{ nudgeSend: { modelName: "nudge_sends" } }`. */
   schema?: InferOptionSchema<typeof nudgeSchema>;
@@ -168,10 +169,11 @@ export interface RunReport {
   tripped: boolean;
   stoppedBy?: "deadline" | "maxPerRun";
   perSequence: Record<string, SequenceReport>;
-  /** Claimed rows left by a run that died mid-send: never resent, shown in the admin. */
-  stuck: number;
-  /** Send rows deleted by retention. */
-  purged: number;
+  /** Claimed rows left by a run that died mid-send: never resent, shown in the admin. Undefined when the run was
+   * locked or the count failed. */
+  stuck?: number;
+  /** Send rows deleted by retention (0 without it). Undefined when the run was locked or the purge failed. */
+  purged?: number;
 }
 export interface PlanRow {
   sequence: string;

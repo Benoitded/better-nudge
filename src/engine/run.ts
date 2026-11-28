@@ -81,14 +81,16 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
   const sending = new AbortController();
   try {
     result = await withTimeout(
-      opts.send({ from: opts.from, to, ...email, headers, idempotencyKey: key }, { signal: sending.signal }),
+      // from and to last: a stray field in the template's result must not bypass testRecipient.
+      opts.send({ ...email, from: opts.from, to, headers, idempotencyKey: key }, { signal: sending.signal }),
       opts.sendTimeoutMs,
       "send timed out",
       sending,
     );
   } catch (err) {
-    // After a timeout the email may have left, so it is never retried.
-    return fail(err, !(err instanceof TimeoutError), email.subject);
+    // After a timeout the email may have left, so it is never retried; nor is an error the sender marked retryable false.
+    const retryable = !(err instanceof TimeoutError) && (err as { retryable?: unknown } | null)?.retryable !== false;
+    return fail(err, retryable, email.subject);
   }
   // Outside the try: a failure to record a send that left must never make it retryable.
   await store.finishSend(key, {
@@ -108,8 +110,9 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
  * maxRunMs + 60s is presumed dead and taken over. The run stops with `tripped: true` when a live row would be
  * claimed beyond maxPerRun live claims (dry_run rows send nothing, so they do not count), `stoppedBy: "maxPerRun"`,
  * or when maxRunMs has passed before a row, `stoppedBy: "deadline"`. A sequence that throws is reported with its
- * `error` and the run goes on with the next one. At the end, stuck claimed rows are counted and, with `retention`,
- * older send rows deleted.
+ * `error` and the run goes on with the next one. The lock's updatedAt is refreshed before each row, so a long run is
+ * never taken for a dead one. At the end, stuck claimed rows are counted and, with `retention`, older send rows
+ * deleted; a count that fails is left undefined in the report.
  * @param store - The store.
  * @param opts - The resolved options and Better Auth's basePath.
  * @param now - The run time (default: now, optional).
@@ -122,8 +125,6 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
     durationMs: 0,
     tripped: false,
     perSequence: {},
-    stuck: 0,
-    purged: 0,
   };
   const log = () => {
     report.durationMs = Date.now() - started;
@@ -143,6 +144,9 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
     report.tripped = true;
     report.stoppedBy = by;
   };
+  // The heartbeat moves the lock's clock at most every min(10s, maxRunMs / 10), not once per row.
+  const beatEvery = Math.min(10_000, opts.maxRunMs / 10);
+  let lastBeat = 0;
   let claims = 0;
   let duplicates = false;
   try {
@@ -151,9 +155,18 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
       // One failing sequence (its candidates() or a database error) must not block the ones after it.
       try {
         for await (const e of evaluate(store, opts, seq, now)) {
-          if (Date.now() - started >= opts.maxRunMs) {
+          const elapsed = Date.now() - started;
+          if (elapsed >= opts.maxRunMs) {
             stop("deadline");
             break run;
+          }
+          if (elapsed - lastBeat >= beatEvery) {
+            lastBeat = elapsed;
+            try {
+              await store.refreshLock(runId, new Date(now.getTime() + elapsed));
+            } catch (err) {
+              console.error("[better-nudge] lock heartbeat failed", err);
+            }
           }
           if (e.skip) {
             r.skipped[e.skip] = (r.skipped[e.skip] ?? 0) + 1;
@@ -189,10 +202,14 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
     // Housekeeping must not cost the report of the emails already sent.
     try {
       report.stuck = await store.countStuck(stuckBefore(now, opts.sendTimeoutMs));
-      if (opts.retention)
-        report.purged = await store.purgeSends(new Date(now.getTime() - parseDuration(opts.retention)));
     } catch (err) {
-      console.error(`[better-nudge] housekeeping failed: ${errorText(err)}`);
+      console.error(`[better-nudge] counting stuck rows failed: ${errorText(err)}`);
+    }
+    try {
+      const { retention } = opts;
+      report.purged = retention ? await store.purgeSends(new Date(now.getTime() - parseDuration(retention))) : 0;
+    } catch (err) {
+      console.error(`[better-nudge] retention purge failed: ${errorText(err)}`);
     }
   } finally {
     // A failed release only delays the next run until the lock goes stale.

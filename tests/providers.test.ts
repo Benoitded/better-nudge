@@ -97,6 +97,88 @@ describe("senders", () => {
     );
   });
 
+  it("an unreadable body after a 2xx or a 5xx is final for postmark and cloudflareApi, retryable for resend", async () => {
+    const unreadable = (status: number) =>
+      (async () => {
+        const res = new Response("x", { status });
+        res.text = () => Promise.reject(new Error("body lost"));
+        return res;
+      }) as unknown as typeof fetch;
+    const failure = (p: Promise<unknown>) =>
+      p.then(
+        () => undefined,
+        (err) => err as { retryable?: boolean },
+      );
+    for (const status of [200, 503]) {
+      const f = unreadable(status);
+      expect((await failure(postmark({ serverToken: "t", fetch: f })(email, { signal })))?.retryable).toBe(false);
+      expect(
+        (await failure(cloudflareApi({ accountId: "a", apiToken: "t", fetch: f })(email, { signal })))?.retryable,
+      ).toBe(false);
+      expect(
+        (await failure(resend({ apiKey: "x", fetch: unreadable(status) })(email, { signal })))?.retryable,
+      ).toBeUndefined();
+    }
+  });
+
+  it("cloudflareApi never throws after a 2xx whose body is not JSON", async () => {
+    const f = (async () => new Response("OK", { status: 200 })) as unknown as typeof fetch;
+    expect(await cloudflareApi({ accountId: "a", apiToken: "t", fetch: f })(email, { signal })).toEqual({
+      id: undefined,
+    });
+  });
+
+  it("cloudflareApi accepts a 2xx without a success field", async () => {
+    const { f } = fake({ result: { message_id: "m3" } });
+    expect(await cloudflareApi({ accountId: "acc", apiToken: "t", fetch: f })(email, { signal })).toEqual({ id: "m3" });
+  });
+
+  it("without an idempotency key, a 5xx or a network error is not retryable; a 4xx is; resend always is", async () => {
+    const failure = (send: Promise<unknown>) =>
+      send.then(
+        () => null,
+        (err) => err as { retryable?: boolean },
+      );
+    const down = fake({ Message: "unavailable" }, 503);
+    expect(await failure(postmark({ serverToken: "t", fetch: down.f })(email, { signal }))).toMatchObject({
+      message: "unavailable",
+      retryable: false,
+    });
+    const cf = fake({ success: false, errors: [{ message: "busy" }] }, 502);
+    expect(
+      (await failure(cloudflareApi({ accountId: "a", apiToken: "t", fetch: cf.f })(email, { signal })))?.retryable,
+    ).toBe(false);
+    const offline = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    expect((await failure(postmark({ serverToken: "t", fetch: offline })(email, { signal })))?.retryable).toBe(false);
+    const refused = fake({ Message: "invalid email" }, 422);
+    expect(
+      (await failure(postmark({ serverToken: "t", fetch: refused.f })(email, { signal })))?.retryable,
+    ).toBeUndefined();
+    const reDown = fake({ message: "unavailable" }, 503);
+    expect((await failure(resend({ apiKey: "x", fetch: reDown.f })(email, { signal })))?.retryable).toBeUndefined();
+    expect((await failure(resend({ apiKey: "x", fetch: offline })(email, { signal })))?.retryable).toBeUndefined();
+  });
+
+  it("smtp retries only an SMTP refusal; the cloudflare binding never retries", async () => {
+    const failure = (send: Promise<unknown>) =>
+      send.then(
+        () => null,
+        (err) => err as { retryable?: boolean },
+      );
+    const refused = Object.assign(new Error("550 mailbox unavailable"), { responseCode: 550 });
+    const lost = new Error("Connection closed");
+    expect(
+      (await failure(smtp({ sendMail: async () => Promise.reject(refused) })(email, { signal })))?.retryable,
+    ).toBeUndefined();
+    expect((await failure(smtp({ sendMail: async () => Promise.reject(lost) })(email, { signal })))?.retryable).toBe(
+      false,
+    );
+    const binding = { send: async () => Promise.reject(new Error("internal error")) };
+    expect((await failure(cloudflare({ binding })(email, { signal })))?.retryable).toBe(false);
+  });
+
   it("each fetch provider passes the abort signal to fetch", async () => {
     const ac = new AbortController();
     const r = fake({ id: "1" });
@@ -157,5 +239,17 @@ describe("resendWebhook", () => {
     expect(suppress).not.toHaveBeenCalled();
     expect((await handler(await signed({ type: "email.complained", data: { to: ["a@b.co"] } }))).status).toBe(200);
     expect(suppress).toHaveBeenCalledWith({ body: { email: "a@b.co", reason: "complaint" } });
+  });
+
+  it("a string to is one address; a missing or odd to suppresses nothing and does not throw", async () => {
+    const suppress = vi.fn(async () => ({}));
+    const handler = resendWebhook({ api: { nudgeSuppress: suppress } }, { secret });
+    const complaint = (to: unknown) => ({ type: "email.complained", data: { to } });
+    expect((await handler(await signed(complaint("a@b.co")))).status).toBe(200);
+    expect(suppress).toHaveBeenCalledTimes(1);
+    expect(suppress).toHaveBeenCalledWith({ body: { email: "a@b.co", reason: "complaint" } });
+    for (const to of [undefined, null, 42, { email: "x@b.co" }, [7, null]])
+      expect((await handler(await signed(complaint(to)))).status).toBe(200);
+    expect(suppress).toHaveBeenCalledTimes(1);
   });
 });

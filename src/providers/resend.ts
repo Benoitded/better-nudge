@@ -21,6 +21,7 @@ export function resend(opts: { apiKey: string; fetch?: typeof fetch }): NudgeOpt
       },
       signal,
       (j) => j?.message,
+      true,
     );
     return { id: json?.id };
   };

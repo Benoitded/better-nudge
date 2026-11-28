@@ -24,7 +24,19 @@ const int = (v: unknown, fallback: number, min: number, max: number) => {
  * @returns The endpoints, keyed as they appear on `auth.api`.
  */
 export function adminEndpoints(options: NudgeOptions) {
-  const isAdmin = options.isAdmin ?? ((u: NudgeUser) => (u.role ?? "").split(",").includes("admin"));
+  const isAdmin =
+    options.isAdmin ??
+    ((u: NudgeUser) =>
+      (u.role ?? "")
+        .split(",")
+        .map((r) => r.trim())
+        .includes("admin"));
+  // Sends rows only need the timeout, not appUrl: a missing baseURL must not break the list.
+  const stuckSince = () => stuckBefore(new Date(), options.sendTimeoutMs ?? 30000);
+  const markStuck = <R extends { status: SendStatus; createdAt: Date }>(rows: R[]) => {
+    const before = stuckSince();
+    return rows.map((r) => ({ ...r, stuck: r.status === "claimed" && new Date(r.createdAt) < before }));
+  };
   // Written once: 401 comes from sessionMiddleware, 403 from here.
   const adminOnly = createAuthMiddleware({ use: [sessionMiddleware] }, async (ctx) => {
     if (!isAdmin(ctx.context.session.user as unknown as NudgeUser)) throw refuse("FORBIDDEN", "forbidden");
@@ -160,11 +172,7 @@ export function adminEndpoints(options: NudgeOptions) {
           offset: int(q.offset, 0, 0, Number.MAX_SAFE_INTEGER),
           limit: int(q.limit, 50, 1, 200),
         });
-        const before = stuckBefore(new Date(), resolveRequest(options, ctx).sendTimeoutMs);
-        return {
-          rows: rows.map((r) => ({ ...r, stuck: r.status === "claimed" && new Date(r.createdAt) < before })),
-          total,
-        };
+        return { rows: markStuck(rows), total };
       },
     ),
 
@@ -177,7 +185,8 @@ export function adminEndpoints(options: NudgeOptions) {
         const store = createStore(ctx.context.adapter);
         const user = q.userId ? await store.getUser(q.userId) : await store.findUserByEmail(q.email as string);
         if (!user) throw refuse("NOT_FOUND", "user not found");
-        return userRecord(store, user, ADMIN_SENDS);
+        const record = await userRecord(store, user, ADMIN_SENDS);
+        return { ...record, sends: markStuck(record.sends) };
       },
     ),
 

@@ -5,7 +5,7 @@ import { resolveRequest } from "../src/endpoints/shared";
 import { createStore } from "../src/store";
 import type { NudgeOptions, OutgoingEmail } from "../src/types";
 import { verifyUnsubscribe } from "../src/unsubscribe";
-import { makePgAuth } from "./helpers/pgAuth";
+import { makeAuth } from "./helpers/makeAuth";
 
 const secret = "endpoints-secret-endpoints-secret-1234";
 const sent: OutgoingEmail[] = [];
@@ -35,7 +35,7 @@ const options: NudgeOptions = {
   ],
 };
 
-let ctx: Awaited<ReturnType<typeof makePgAuth>>;
+let ctx: Awaited<ReturnType<typeof makeAuth>>;
 let adminH: Headers;
 let userH: Headers;
 let adminId: string;
@@ -67,7 +67,7 @@ async function signUp(email: string) {
 
 beforeAll(async () => {
   // The admin plugin is not installed, so the test adds the `role` column itself.
-  ctx = await makePgAuth(options, EXTRA);
+  ctx = await makeAuth(options, EXTRA);
   ({ id: adminId, headers: adminH } = await signUp("admin@example.com"));
   ({ id: userId, headers: userH } = await signUp("user@example.com"));
   await ctx.adapter.update({ model: "user", where: [{ field: "id", value: adminId }], update: { role: "admin" } });
@@ -102,11 +102,11 @@ describe("resolveRequest", () => {
 describe("cron route", () => {
   const info = vi.spyOn(console, "info").mockImplementation(() => {});
   const cron = "c".repeat(16);
-  const hit = (c: Awaited<ReturnType<typeof makePgAuth>>, auth?: string, method = "GET") =>
+  const hit = (c: Awaited<ReturnType<typeof makeAuth>>, auth?: string, method = "GET") =>
     c.auth.handler(new Request(url("/nudge/run"), { method, headers: auth ? { authorization: auth } : {} }));
-  let withCron: Awaited<ReturnType<typeof makePgAuth>>;
+  let withCron: Awaited<ReturnType<typeof makeAuth>>;
   beforeAll(async () => {
-    withCron = await makePgAuth({ ...options, cronSecret: cron });
+    withCron = await makeAuth({ ...options, cronSecret: cron });
   });
   afterAll(() => withCron.close());
 
@@ -165,6 +165,8 @@ describe("admin routes", () => {
   it("the default isAdmin reads comma-separated roles", async () => {
     const { id, headers } = await signUp("multi@example.com");
     await ctx.adapter.update({ model: "user", where: [{ field: "id", value: id }], update: { role: "user,admin" } });
+    expect((await call("/nudge/admin/sequences", headers)).status).toBe(200);
+    await ctx.adapter.update({ model: "user", where: [{ field: "id", value: id }], update: { role: "user, admin" } });
     expect((await call("/nudge/admin/sequences", headers)).status).toBe(200);
     await ctx.adapter.update({ model: "user", where: [{ field: "id", value: id }], update: { role: "administrator" } });
     expect((await call("/nudge/admin/sequences", headers)).status).toBe(403);
@@ -244,10 +246,7 @@ describe("admin routes", () => {
   });
 
   it("test-send answers 502 when send throws", async () => {
-    const { auth, close } = await makePgAuth(
-      { ...options, send: async () => Promise.reject(new Error("boom")) },
-      EXTRA,
-    );
+    const { auth, close } = await makeAuth({ ...options, send: async () => Promise.reject(new Error("boom")) }, EXTRA);
     try {
       const res = await auth.api.signUpEmail({
         body: { email: "a@x.io", password: "password-1234", name: "a" },
@@ -331,5 +330,44 @@ describe("admin routes", () => {
     });
     const { rows } = await ctx.auth.api.nudgeAdminSends({ headers: adminH, query: { to: "stuck@example.com" } });
     expect(Object.fromEntries(rows.map((r) => [r.key, r.stuck]))).toEqual({ "stuck-old": true, "stuck-fresh": false });
+    // The People tab reads the same mark from the user record.
+    const other = await signUp("stuck-person@example.com");
+    await ctx.adapter.create({
+      model: "nudgeSend",
+      data: {
+        ...row,
+        userId: other.id,
+        key: "stuck-person",
+        anchor: new Date(),
+        status: "claimed",
+        retryable: true,
+        to: "stuck-person@example.com",
+        subject: "",
+        attempts: 1,
+        createdAt: new Date(Date.now() - 2 * 30_000 - 60_000 - 1000),
+      },
+    });
+    const record = await ctx.auth.api.nudgeAdminUser({ headers: adminH, query: { userId: other.id } });
+    expect(record.sends.map((r) => [r.key, r.stuck])).toEqual([["stuck-person", true]]);
+  });
+
+  it("sends: the list needs no appUrl nor baseURL", async () => {
+    const bare = await makeAuth(options, { ...EXTRA, baseURL: undefined });
+    try {
+      const res = await bare.auth.api.signUpEmail({
+        body: { email: "bare@example.com", password: "password-1234", name: "bare" },
+        returnHeaders: true,
+      });
+      const cookie = res.headers
+        .getSetCookie()
+        .map((c) => c.split(";")[0])
+        .join("; ");
+      const id = res.response.user.id;
+      await bare.adapter.update({ model: "user", where: [{ field: "id", value: id }], update: { role: "admin" } });
+      const out = await bare.auth.api.nudgeAdminSends({ headers: new Headers({ cookie }), query: {} });
+      expect(out).toEqual({ rows: [], total: 0 });
+    } finally {
+      await bare.close();
+    }
   });
 });

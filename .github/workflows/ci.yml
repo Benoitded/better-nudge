@@ -19,8 +19,27 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: NUDGE_TEST_DB=sqlite pnpm test
       - run: pnpm build
       - run: pnpm check:exports
+
+  # The plugin's floor (engines.node >=20). vitest and tsdown need Node 22, so they run there, then the built package
+  # is checked on Node 20 against PGlite (node:sqlite needs 22.5, so no SQLite here).
+  node20:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --version && node tests/smoke/node20.mjs
 
   better-auth:
     runs-on: ubuntu-latest
@@ -38,3 +57,4 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm add -D better-auth@${{ matrix.better-auth }}
       - run: pnpm test
+      - run: NUDGE_TEST_DB=sqlite pnpm test

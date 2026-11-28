@@ -4,7 +4,15 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { createAuthClient } from "better-auth/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { nudgeClient } from "../src/client";
-import { NudgeAdmin, type NudgeAdminClient } from "../src/react";
+import {
+  defaultLabels,
+  frLabels,
+  NudgeAdmin,
+  type NudgeAdminClient,
+  NudgePreferences,
+  type NudgePreferencesClient,
+} from "../src/react";
+import { ago } from "../src/react/shared";
 
 const NOW = new Date("2026-11-28T12:00:00Z");
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString();
@@ -152,7 +160,7 @@ describe("NudgeAdmin", () => {
     });
     render(<NudgeAdmin client={client} now={NOW} defaultTab="plan" />);
     const ada = (await screen.findByText("ada@example.com")).closest("tr") as HTMLElement;
-    expect(within(ada).getByText("3h ago")).toBeTruthy();
+    expect(within(ada).getByText("3 hours ago")).toBeTruthy();
     expect(within(ada).getByText("Will send")).toBeTruthy();
     const bob = screen.getByText("bob@example.com").closest("tr") as HTMLElement;
     expect(within(bob).getByText("Dry run")).toBeTruthy();
@@ -163,13 +171,13 @@ describe("NudgeAdmin", () => {
     expect(screen.getByText("Showing the first 500 emails due.")).toBeTruthy();
   });
 
-  it('a claimed row older than 1h shows "unknown"', async () => {
+  it("stuck sends are labelled", async () => {
     const client = fakeClient({
       sends: vi.fn(() =>
         ok({
           rows: [
-            sendRow({ id: "a", to: "old@example.com", status: "claimed", createdAt: hoursAgo(2) }),
-            sendRow({ id: "b", to: "new@example.com", status: "claimed", createdAt: hoursAgo(0.5) }),
+            sendRow({ id: "a", to: "old@example.com", status: "claimed", stuck: true, createdAt: hoursAgo(2) }),
+            sendRow({ id: "b", to: "new@example.com", status: "claimed", stuck: false, createdAt: hoursAgo(0.5) }),
             sendRow({ id: "c", to: "bad@example.com", status: "failed", error: "provider said no" }),
           ],
           total: 3,
@@ -178,7 +186,7 @@ describe("NudgeAdmin", () => {
     });
     render(<NudgeAdmin client={client} now={NOW} defaultTab="sends" />);
     const old = (await screen.findByText("old@example.com")).closest("tr") as HTMLElement;
-    expect(within(old).getByText("Unknown")).toBeTruthy();
+    expect(within(old).getByText("Stuck")).toBeTruthy();
     const fresh = screen.getByText("new@example.com").closest("tr") as HTMLElement;
     expect(within(fresh).getByText("Sending")).toBeTruthy();
     const bad = screen.getByText("bad@example.com").closest("tr") as HTMLElement;
@@ -233,5 +241,226 @@ describe("NudgeAdmin", () => {
       screen.getByRole("tab", { name: "Next run" }).id,
     );
     await screen.findByText("Nothing yet");
+  });
+});
+
+const prefs = (over: Record<string, unknown> = {}) => ({
+  all: true,
+  suppressed: false,
+  canResubscribe: true,
+  sequences: [
+    { id: "welcome", label: "Welcome tips", description: "Getting started", subscribed: true },
+    { id: "digest", label: "Digest", subscribed: false },
+  ],
+  ...over,
+});
+
+function prefsClient(initial = prefs(), after = prefs()) {
+  const get = vi.fn((_args?: unknown) => ok(initial));
+  const update = vi.fn((_body: unknown, _opts?: unknown) => ok(after));
+  return { client: { nudge: { preferences: Object.assign(get, { update }) } } as never, get, update };
+}
+
+describe("NudgePreferences", () => {
+  // Enforced by `pnpm typecheck`, like the admin one: no cast needed for the real client.
+  it("accepts the real Better Auth client", () => {
+    const real: NudgePreferencesClient = createAuthClient({
+      baseURL: "http://localhost:3000",
+      plugins: [nudgeClient()],
+    });
+    expect(typeof real.nudge.preferences.update).toBe("function");
+  });
+
+  it("toggles a sequence", async () => {
+    const { client, update } = prefsClient();
+    render(<NudgePreferences client={client} />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Welcome tips/ }));
+    expect(update).toHaveBeenCalledWith({ scope: "welcome", subscribed: false });
+  });
+
+  it("sends the token of an email link", async () => {
+    const { client, get, update } = prefsClient();
+    render(<NudgePreferences client={client} token="tok" />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Welcome tips/ }));
+    expect(get).toHaveBeenCalledWith({ query: { t: "tok" } });
+    cleanup();
+    render(<NudgePreferences client={client} />);
+    await screen.findAllByRole("checkbox");
+    expect(get).toHaveBeenLastCalledWith({ query: {} });
+    expect(update).toHaveBeenCalledWith({ scope: "welcome", subscribed: false }, { query: { t: "tok" } });
+  });
+
+  it("shows the suppressed notice and no toggles", async () => {
+    const { client } = prefsClient(prefs({ suppressed: true }));
+    render(<NudgePreferences client={client} />);
+    expect(await screen.findByText("This address no longer receives our emails.")).toBeTruthy();
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+  });
+
+  it("an unchecked row cannot be turned back on without a session", async () => {
+    const { client, update } = prefsClient(prefs({ canResubscribe: false }));
+    render(<NudgePreferences client={client} token="tok" />);
+    const digest = (await screen.findByRole("checkbox", { name: /Digest/ })) as HTMLInputElement;
+    expect(digest.disabled).toBe(true);
+    expect(screen.getAllByText("Sign in to turn this back on")).toHaveLength(1);
+    expect((screen.getByRole("checkbox", { name: /Welcome tips/ }) as HTMLInputElement).disabled).toBe(false);
+    fireEvent.click(digest);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("with all turned off the sequences show unsubscribed and disabled", async () => {
+    const { client } = prefsClient(prefs({ all: false }));
+    render(<NudgePreferences client={client} />);
+    const welcome = (await screen.findByRole("checkbox", { name: /Welcome tips/ })) as HTMLInputElement;
+    expect(welcome.checked).toBe(false);
+    expect(welcome.disabled).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "All our reminder emails" }) as HTMLInputElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it("shows the server's error as an alert and keeps the row", async () => {
+    const { client, update } = prefsClient();
+    update.mockImplementation(
+      () => Promise.resolve({ data: null, error: { message: "this address is suppressed" } }) as never,
+    );
+    render(<NudgePreferences client={client} />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Welcome tips/ }));
+    expect((await screen.findByRole("alert")).textContent).toBe("this address is suppressed");
+  });
+
+  it("disables the toggles while a request is in flight", async () => {
+    const { client, update } = prefsClient();
+    let answer: (v: unknown) => void = () => {};
+    update.mockImplementation(() => new Promise((r) => (answer = r)) as never);
+    render(<NudgePreferences client={client} />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Welcome tips/ }));
+    for (const box of screen.getAllByRole("checkbox")) expect((box as HTMLInputElement).disabled).toBe(true);
+    answer({ data: prefs(), error: null });
+    await vi.waitFor(() =>
+      expect((screen.getByRole("checkbox", { name: "All our reminder emails" }) as HTMLInputElement).disabled).toBe(
+        false,
+      ),
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("speaks French with locale fr", async () => {
+    const { client } = prefsClient(prefs({ canResubscribe: false }));
+    render(<NudgePreferences client={client} locale="fr" />);
+    expect(await screen.findByText("Connectez-vous pour réactiver cette relance")).toBeTruthy();
+  });
+});
+
+describe("People tab", () => {
+  const record = {
+    user: { id: "u1", email: "ada@example.com", name: "Ada", createdAt: hoursAgo(500) },
+    activity: [],
+    sends: [sendRow({}), sendRow({ id: "s2", status: "claimed", stuck: true, subject: "Stuck one" })],
+    unsubscribes: [{ scope: "digest", reason: "user", createdAt: hoursAgo(5) }],
+  };
+
+  it("finds a user by email, resubscribes a scope and exports JSON", async () => {
+    const user = vi.fn((_args: unknown) => ok(record));
+    const unsubscribe = vi.fn((_body: unknown) => ok({ ok: true as const }));
+    const client = fakeClient({ user, unsubscribe });
+    const create = vi.fn(() => "blob:x");
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: create, revokeObjectURL: revoke }));
+    // The link must be in the document when clicked (Firefox), and gone after.
+    let attached = false;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      attached = this.isConnected;
+    });
+    try {
+      render(<NudgeAdmin client={client} now={NOW} defaultTab="people" />);
+      fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
+      fireEvent.click(screen.getByRole("button", { name: "Find" }));
+      expect(await screen.findByText("Ada")).toBeTruthy();
+      expect(user).toHaveBeenCalledWith({ query: { email: "ada@example.com" } });
+      expect(screen.getByText("Stuck")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Resubscribe" }));
+      expect(unsubscribe).toHaveBeenCalledWith({ userId: "u1", scope: "digest", subscribed: true });
+      await vi.waitFor(() => expect(user).toHaveBeenCalledTimes(2));
+
+      fireEvent.click(await screen.findByRole("button", { name: "Export JSON (admin view, last 100 sends)" }));
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(attached).toBe(true);
+      expect(document.querySelector("a[download]")).toBeNull();
+      const blob = (create.mock.calls[0] as unknown as [Blob])[0];
+      expect(JSON.parse(await blob.text()).user.email).toBe("ada@example.com");
+      await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:x"));
+      expect(screen.getByText(/auth\.api\.nudgeExportUser/)).toBeTruthy();
+    } finally {
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("unsubscribes from all at once, and suppresses only after the inline confirmation", async () => {
+    const user = vi.fn((_args: unknown) => ok(record));
+    const unsubscribe = vi.fn((_body: unknown) => ok({ ok: true as const }));
+    render(<NudgeAdmin client={fakeClient({ user, unsubscribe })} now={NOW} defaultTab="people" />);
+    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Unsubscribe from all" }));
+    expect(unsubscribe).toHaveBeenLastCalledWith({ userId: "u1", scope: "all", subscribed: false });
+    await vi.waitFor(() => expect(user).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Suppress" }));
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Nothing will be sent to it, transactional emails included/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Suppress" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(unsubscribe).toHaveBeenLastCalledWith({ userId: "u1", scope: "suppressed", subscribed: false });
+  });
+
+  it("hides the actions already taken", async () => {
+    const done = {
+      ...record,
+      unsubscribes: [
+        { scope: "all", reason: "user", createdAt: hoursAgo(5) },
+        { scope: "suppressed", reason: "bounce", createdAt: hoursAgo(4) },
+      ],
+    };
+    render(<NudgeAdmin client={fakeClient({ user: vi.fn(() => ok(done)) })} now={NOW} defaultTab="people" />);
+    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(await screen.findAllByRole("button", { name: "Resubscribe" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Unsubscribe from all" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Suppress" })).toBeNull();
+  });
+
+  it("shows the error when nobody matches", async () => {
+    const user = vi.fn((_args: unknown) => Promise.resolve({ data: null, error: { message: "user not found" } }));
+    render(<NudgeAdmin client={fakeClient({ user })} now={NOW} defaultTab="people" />);
+    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "x@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("user not found");
+  });
+});
+
+describe("locale", () => {
+  it("relative times use Intl with the locale prop", async () => {
+    const client = fakeClient({
+      plan: vi.fn(() => ok({ rows: [planRow({ dueAt: hoursAgo(3) })], counts: {}, truncated: false, errors: {} })),
+    });
+    render(<NudgeAdmin client={client} now={NOW} defaultTab="plan" locale="fr" />);
+    expect(await screen.findByText("il y a 3 heures")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Personnes" })).toBeTruthy();
+  });
+
+  it("under a minute reads just now, in either language", () => {
+    const soon = new Date(NOW.getTime() + 20_000);
+    expect(ago(soon, NOW, "en")).toBe("just now");
+    expect(ago(soon, NOW, "fr", frLabels.justNow)).toBe("à l'instant");
+    expect(ago(new Date(NOW.getTime() - 5 * 60_000), NOW, "en")).toBe("5 minutes ago");
+  });
+
+  it("frLabels covers every key of defaultLabels", () => {
+    expect(Object.keys(frLabels).sort()).toEqual(Object.keys(defaultLabels).sort());
   });
 });

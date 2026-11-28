@@ -4,7 +4,7 @@ import { on, sequence, step } from "../src/define";
 import { createStore } from "../src/store";
 import type { NudgeOptions } from "../src/types";
 import { signUnsubscribe } from "../src/unsubscribe";
-import { makePgAuth } from "./helpers/pgAuth";
+import { makeAuth } from "./helpers/makeAuth";
 
 const secret = "prefs-secret-prefs-secret-prefs-secret";
 const tpl = () => ({ subject: "s", text: "t" });
@@ -37,7 +37,7 @@ const EXTRA: Partial<BetterAuthOptions> = {
   user: { additionalFields: { role: { type: "string", required: false } } },
 };
 
-let ctx: Awaited<ReturnType<typeof makePgAuth>>;
+let ctx: Awaited<ReturnType<typeof makeAuth>>;
 const url = (p: string) => `http://localhost:3000/api/auth${p}`;
 /** A session (cookie headers) or an email token. */
 type Who = Headers | string;
@@ -72,7 +72,7 @@ let alice: { id: string; headers: Headers };
 let admin: { id: string; headers: Headers };
 
 beforeAll(async () => {
-  ctx = await makePgAuth(options, EXTRA);
+  ctx = await makeAuth(options, EXTRA);
   alice = await signUp("alice@example.com");
   admin = await signUp("admin@example.com");
   await ctx.adapter.update({ model: "user", where: [{ field: "id", value: admin.id }], update: { role: "admin" } });

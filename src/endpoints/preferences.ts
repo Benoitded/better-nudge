@@ -26,17 +26,24 @@ export async function userRecord(store: Store, user: NudgeUser, limit?: number):
 }
 
 /**
+ * The sequences a person may opt out of: at least one marketing step, and not off.
+ * @param options - The nudge options.
+ * @param modes - The admin's mode overrides, by sequence id.
+ * @returns The sequences.
+ */
+export const listedSequences = (options: NudgeOptions, modes: Record<string, Mode>) =>
+  options.sequences.filter(
+    (s) => s.steps.some((st) => st.category === "marketing") && (modes[s.id] ?? s.mode) !== "off",
+  );
+
+/**
  * The read and update of a person's preferences, authorized by their session or by the token of an email link, and
  * the server-only export and suppression.
  * @param options - The nudge options.
  * @returns The endpoints, keyed as they appear on `auth.api`.
  */
 export function preferencesEndpoints(options: NudgeOptions) {
-  /** The sequences a person may opt out of: at least one marketing step, and not off. */
-  const listed = (modes: Record<string, Mode>) =>
-    options.sequences.filter(
-      (s) => s.steps.some((st) => st.category === "marketing") && (modes[s.id] ?? s.mode) !== "off",
-    );
+  const listed = (modes: Record<string, Mode>) => listedSequences(options, modes);
 
   async function preferencesOf(store: Store, userId: string, canResubscribe: boolean): Promise<Preferences> {
     const [modes, rows] = await Promise.all([store.getModes(), store.listUnsubscribes(userId)]);
@@ -117,8 +124,8 @@ export function preferencesEndpoints(options: NudgeOptions) {
       },
     ),
 
-    // No path: these two are only on auth.api, never on the HTTP router.
-    nudgeExportUser: createAuthEndpoint(
+    // Server only: these two are on auth.api, never on the HTTP router.
+    nudgeExportUser: createAuthEndpoint.serverOnly(
       { method: "POST", metadata: { $Infer: { body: {} as { userId: string } } } },
       async (ctx) => {
         const store = createStore(ctx.context.adapter);
@@ -127,7 +134,7 @@ export function preferencesEndpoints(options: NudgeOptions) {
       },
     ),
 
-    nudgeSuppress: createAuthEndpoint(
+    nudgeSuppress: createAuthEndpoint.serverOnly(
       { method: "POST", metadata: { $Infer: { body: {} as { email: string; reason: string } } } },
       async (ctx) => {
         const store = createStore(ctx.context.adapter);

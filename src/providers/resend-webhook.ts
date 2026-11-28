@@ -47,7 +47,10 @@ export function resendWebhook(
           ? "bounce"
           : null;
     if (reason) {
-      for (const email of event.data?.to ?? []) await auth.api.nudgeSuppress({ body: { email, reason } });
+      const to: unknown = event.data?.to;
+      for (const email of Array.isArray(to) ? to : [to]) {
+        if (typeof email === "string") await auth.api.nudgeSuppress({ body: { email, reason } });
+      }
     }
     return Response.json({ ok: true });
   };

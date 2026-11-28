@@ -1,5 +1,5 @@
 import type { NudgeOptions } from "../types";
-import { postJson } from "./http";
+import { notRetryable, postJson } from "./http";
 
 // Cloudflare has no idempotency key: it travels in a custom header. Reply-To must use the field, not a header.
 const message = (email: Parameters<NudgeOptions["send"]>[0]) => ({
@@ -16,7 +16,10 @@ export function cloudflare(opts: {
   binding: { send(msg: unknown): Promise<{ messageId: string }> };
 }): NudgeOptions["send"] {
   return async (email) => {
-    const res = await opts.binding.send({ ...message(email), replyTo: email.replyTo });
+    // The binding's errors do not say whether the email left: never retried.
+    const res = await opts.binding.send({ ...message(email), replyTo: email.replyTo }).catch((err) => {
+      throw notRetryable(err);
+    });
     return { id: res?.messageId };
   };
 }
@@ -37,7 +40,7 @@ export function cloudflareApi(opts: {
       signal,
       (j) => j?.errors?.[0]?.message,
     );
-    if (!json?.success) throw new Error(json?.errors?.[0]?.message ?? "Cloudflare refused the email");
-    return { id: json.result?.message_id };
+    if (json?.success === false) throw new Error(json?.errors?.[0]?.message ?? "Cloudflare refused the email");
+    return { id: json?.result?.message_id };
   };
 }

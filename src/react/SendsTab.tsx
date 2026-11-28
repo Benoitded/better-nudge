@@ -1,37 +1,48 @@
 import { useState } from "react";
 import type { SendStatus } from "../types";
+import type { Labels } from "./labels";
 import { Loaded, type SendInfo, type SendsQuery, type TabProps, unwrap, useLoad } from "./shared";
 
 const PAGE = 50;
-const HOUR_MS = 3_600_000;
 const STATUSES: SendStatus[] = ["sent", "dry_run", "failed", "claimed"];
-type Shown = SendStatus | "unknown";
+type Shown = SendStatus | "stuck";
 
 /**
- * A send still `claimed` an hour later was cut short mid-send: it may or may not have gone out.
+ * A claimed row the server reports `stuck` was cut short mid-send: it may or may not have gone out.
  * @param row - The send.
- * @param now - The reference date.
  * @returns The status to show.
  */
-const shownStatus = (row: SendInfo, now: Date): Shown =>
-  row.status === "claimed" && now.getTime() - new Date(row.createdAt).getTime() > HOUR_MS ? "unknown" : row.status;
+export const shownStatus = (row: SendInfo): Shown => (row.status === "claimed" && row.stuck ? "stuck" : row.status);
 
-const chip: Record<Shown, string> = {
+/**
+ * The label of each shown status.
+ * @param l - The labels.
+ * @returns The labels by status.
+ */
+export const statusLabels = (l: Labels): Record<Shown, string> => ({
+  sent: l.statusSent,
+  dry_run: l.statusDryRun,
+  failed: l.statusFailed,
+  claimed: l.statusClaimed,
+  stuck: l.statusStuck,
+});
+
+export const chip: Record<Shown, string> = {
   sent: "live",
   dry_run: "dry_run",
   failed: "failed",
   claimed: "off",
-  unknown: "off",
+  stuck: "failed",
 };
 
 /**
  * The send history, newest first, 50 per page, filtered by sequence and status. A row's error shows on hover.
  * @param client - The admin client.
  * @param l - The labels.
- * @param now - The reference date for stale claims.
+ * @param locale - The BCP 47 tag of the dates (optional).
  * @returns The sends tab.
  */
-export function SendsTab({ client, l, now }: TabProps) {
+export function SendsTab({ client, l, locale }: TabProps) {
   const [sequence, setSequence] = useState("");
   const [status, setStatus] = useState("");
   const [offset, setOffset] = useState(0);
@@ -42,13 +53,7 @@ export function SendsTab({ client, l, now }: TabProps) {
     if (status) query.status = status;
     return unwrap(client.nudge.admin.sends({ query }));
   }, [client, sequence, status, offset]);
-  const statusLabel: Record<Shown, string> = {
-    sent: l.statusSent,
-    dry_run: l.statusDryRun,
-    failed: l.statusFailed,
-    claimed: l.statusClaimed,
-    unknown: l.statusUnknown,
-  };
+  const statusLabel = statusLabels(l);
   const total = result.state === "ready" ? result.data.total : 0;
 
   return (
@@ -109,13 +114,13 @@ export function SendsTab({ client, l, now }: TabProps) {
                 </thead>
                 <tbody>
                   {rows.map((r) => {
-                    const shown = shownStatus(r, now);
+                    const shown = shownStatus(r);
                     const at = new Date(r.createdAt);
                     return (
                       <tr key={r.id}>
                         <td className="nudge-nowrap">
                           <time dateTime={at.toISOString()}>
-                            {at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                            {at.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}
                           </time>
                         </td>
                         <td>{r.to}</td>

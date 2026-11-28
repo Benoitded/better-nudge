@@ -5,7 +5,7 @@ import { type Evaluated, evaluate, inSendWindow, resolveOptions, sendKey } from 
 import { planNudges } from "../src/engine/run";
 import { createStore, type NewSend } from "../src/store";
 import type { Candidate, Category, NudgeOptions, SequenceDef } from "../src/types";
-import { makePgAuth } from "./helpers/pgAuth";
+import { makeAuth } from "./helpers/makeAuth";
 
 const NOW = new Date("2026-06-01T12:00:00.000Z");
 const HOUR = 3_600_000;
@@ -26,7 +26,7 @@ const base: NudgeOptions = {
   send: async () => {},
   sequences: [welcome],
 };
-const h = await makePgAuth(base, { user: { additionalFields: { banned: { type: "boolean", required: false } } } });
+const h = await makeAuth(base, { user: { additionalFields: { banned: { type: "boolean", required: false } } } });
 afterAll(() => h.close());
 const store = createStore(h.adapter);
 
@@ -326,7 +326,7 @@ describe("evaluate and planNudges", () => {
   });
 
   it("500 already-sent candidates cost a bounded number of reads", { timeout: 120_000 }, async () => {
-    const pg = await makePgAuth(base);
+    const pg = await makeAuth(base);
     try {
       const createdAt = ago(5 * DAY);
       const ids: string[] = [];

@@ -516,3 +516,44 @@
     transition: none;
   }
 }
+
+/* People and preferences */
+.nudge-input {
+  min-height: 32px;
+  padding: 0 10px;
+  color: var(--nudge-fg);
+  background: var(--nudge-bg);
+  border: 1px solid var(--nudge-border);
+  border-radius: calc(var(--nudge-radius) - 2px);
+  font: inherit;
+  font-size: 13px;
+}
+
+.nudge-subtitle {
+  margin: 20px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.nudge-pref-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  /* 44px to the finger. */
+  min-height: 44px;
+  padding: 10px 0;
+  cursor: pointer;
+}
+
+.nudge-pref-label input {
+  margin-top: 3px;
+}
+
+.nudge-pref-label small {
+  display: block;
+  font-size: 12px;
+}
+
+.nudge-pref-label input:disabled + span {
+  opacity: 0.7;
+}

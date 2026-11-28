@@ -391,6 +391,15 @@ export function createStore(adapter: DBAdapter) {
       }
     },
 
+    /** The lock holder's heartbeat: moves updatedAt, only if this run still holds the lock. */
+    async refreshLock(runId: string, at: Date): Promise<void> {
+      await adapter.updateMany({
+        model: "nudgeSetting",
+        where: [eq("sequence", LOCK), eq("updatedBy", runId)],
+        update: { updatedAt: at },
+      });
+    },
+
     /** Frees the run lock, only if this run still holds it. */
     async releaseLock(runId: string): Promise<void> {
       await adapter.deleteMany({ model: "nudgeSetting", where: [eq("sequence", LOCK), eq("updatedBy", runId)] });

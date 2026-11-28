@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { on, sequence, step } from "../src/define";
 import type { OutgoingEmail } from "../src/types";
-import { makePgAuth } from "./helpers/pgAuth";
+import { makeAuth } from "./helpers/makeAuth";
 
 const secret = "integration-secret-integration-secret-1";
 const DAY = 86_400_000;
 const send = vi.fn(async (_e: OutgoingEmail) => ({ id: "p1" }));
 
-let ctx: Awaited<ReturnType<typeof makePgAuth>>;
+let ctx: Awaited<ReturnType<typeof makeAuth>>;
 
 // Over HTTP the run route reads the real clock, so time travel moves the user's createdAt instead.
 const setCreatedAt = (userId: string, daysAgo: number) =>
@@ -19,7 +19,7 @@ const setCreatedAt = (userId: string, daysAgo: number) =>
 const run = () => ctx.auth.api.nudgeRun();
 
 beforeAll(async () => {
-  ctx = await makePgAuth(
+  ctx = await makeAuth(
     {
       secret,
       from: "from@example.com",

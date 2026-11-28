@@ -30,6 +30,19 @@ export interface SendInfo {
   subject: string;
   error?: string | null | undefined;
   createdAt: When;
+  /** True for a row left `claimed` by a run that died mid-send. */
+  stuck?: boolean | undefined;
+}
+export interface UserInfo {
+  user: { id: string; email: string; name: string | null; createdAt: When };
+  sends: SendInfo[];
+  unsubscribes: { scope: string; reason: string | null; createdAt: When }[];
+}
+export interface PreferencesInfo {
+  all: boolean;
+  suppressed: boolean;
+  canResubscribe: boolean;
+  sequences: { id: string; label: string; description?: string | undefined; subscribed: boolean }[];
 }
 export interface SendsQuery {
   sequence?: string;
@@ -55,6 +68,21 @@ export interface NudgeAdminClient {
       sends: (args: { query: SendsQuery }) => Result<{ rows: SendInfo[]; total: number }>;
       preview: (body: StepRef) => Result<{ subject: string; html?: string | undefined; text?: string | undefined }>;
       testSend: (body: StepRef) => Result<{ ok: true; id?: string | undefined }>;
+      user: (args: { query: { email: string } }) => Result<UserInfo>;
+      unsubscribe: (body: { userId: string; scope: string; subscribed: boolean }) => Result<{ ok: true }>;
+    };
+  };
+}
+
+/** Any client with the preferences routes: `createAuthClient({ plugins: [nudgeClient()] })` fits. */
+export interface NudgePreferencesClient {
+  nudge: {
+    // The inferred client requires the query argument, so the component always passes one (empty when signed in).
+    preferences: ((args: { query: { t?: string } }) => Result<PreferencesInfo>) & {
+      update: (
+        body: { scope: string; subscribed: boolean },
+        opts?: { query?: { t?: string } },
+      ) => Result<PreferencesInfo>;
     };
   };
 }
@@ -64,6 +92,8 @@ export interface TabProps {
   client: NudgeAdminClient;
   l: Labels;
   now: Date;
+  /** The BCP 47 tag dates and relative times are formatted with (undefined: the browser's). */
+  locale: string | undefined;
 }
 
 /**
@@ -144,15 +174,19 @@ export function Loaded<T>({
 }
 
 /**
- * Formats how long ago (or in how long) a date is, relative to `now`: "just now", "12m ago", "3h ago", "2d ago".
+ * Formats how long ago (or in how long) a date is, relative to `now`, with Intl: "3 hours ago", "il y a 3 heures".
  * @param date - The date.
  * @param now - The reference date.
+ * @param locale - The BCP 47 tag (optional, default the browser's).
+ * @param justNow - What under a minute reads (default "just now", optional; Intl only has "now").
  * @returns The relative time.
  */
-export function ago(date: When, now: Date): string {
-  const ms = now.getTime() - new Date(date).getTime();
-  const m = Math.floor(Math.abs(ms) / 60_000);
-  if (m < 1) return "just now";
-  const span = m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
-  return ms >= 0 ? `${span} ago` : `in ${span}`;
+export function ago(date: When, now: Date, locale?: string, justNow = "just now"): string {
+  const m = Math.round((new Date(date).getTime() - now.getTime()) / 60_000);
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "always" });
+  const abs = Math.abs(m);
+  if (abs < 1) return justNow;
+  if (abs < 60) return rtf.format(m, "minute");
+  if (abs < 48 * 60) return rtf.format(Math.trunc(m / 60), "hour");
+  return rtf.format(Math.trunc(m / 1440), "day");
 }

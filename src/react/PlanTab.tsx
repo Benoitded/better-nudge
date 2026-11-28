@@ -22,9 +22,10 @@ const countLabel = (l: Labels): Record<SkipReason | "due", string> => ({
  * @param client - The admin client.
  * @param l - The labels.
  * @param now - The reference date for "due since".
+ * @param locale - The BCP 47 tag of the relative times (optional).
  * @returns The plan tab.
  */
-export function PlanTab({ client, l, now }: TabProps) {
+export function PlanTab({ client, l, now, locale }: TabProps) {
   const [result] = useLoad(() => unwrap(client.nudge.admin.plan()), [client]);
   const labels = countLabel(l);
   const kinds = Object.keys(labels) as Array<SkipReason | "due">;
@@ -86,7 +87,7 @@ export function PlanTab({ client, l, now }: TabProps) {
                       <td>{r.sequence}</td>
                       <td>{r.step}</td>
                       <td>
-                        <time dateTime={r.dueAt}>{ago(r.dueAt, now)}</time>
+                        <time dateTime={r.dueAt}>{ago(r.dueAt, now, locale, l.justNow)}</time>
                       </td>
                       <td>
                         {r.mode === "dry_run" ? (

@@ -3,7 +3,7 @@ import { track } from "../src/activity";
 import { on, sequence, step } from "../src/define";
 import { createStore } from "../src/store";
 import type { NudgeOptions } from "../src/types";
-import { makePgAuth } from "./helpers/pgAuth";
+import { makeAuth } from "./helpers/makeAuth";
 
 const options: NudgeOptions = {
   clientEvents: ["viewed", "search"],
@@ -19,7 +19,7 @@ const options: NudgeOptions = {
 };
 
 const appHook = vi.fn();
-const h = await makePgAuth(options, {
+const h = await makeAuth(options, {
   emailAndPassword: { enabled: true },
   databaseHooks: { session: { create: { after: appHook } } },
 });

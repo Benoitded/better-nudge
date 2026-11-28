@@ -3,7 +3,7 @@ import { on, sequence, step } from "../src/define";
 import { createStore } from "../src/store";
 import type { NudgeOptions } from "../src/types";
 import { signUnsubscribe, unsubscribeUrl, verifyUnsubscribe } from "../src/unsubscribe";
-import { makePgAuth } from "./helpers/pgAuth";
+import { makeAuth } from "./helpers/makeAuth";
 
 const secret = "unsub-secret-unsub-secret-unsub-secret";
 const options: NudgeOptions = {
@@ -40,12 +40,12 @@ describe("unsubscribe tokens", () => {
 });
 
 describe("unsubscribe endpoints", () => {
-  let ctx: Awaited<ReturnType<typeof makePgAuth>>;
+  let ctx: Awaited<ReturnType<typeof makeAuth>>;
   const store = () => createStore(ctx.adapter);
   const url = (t: string) => `http://localhost:3000/api/auth/nudge/unsubscribe?t=${encodeURIComponent(t)}`;
   // Better Auth skips its origin check under test unless told otherwise; turn it on to prove the bypass is real.
   beforeAll(async () => {
-    ctx = await makePgAuth(options, { advanced: { disableOriginCheck: false }, emailAndPassword: { enabled: true } });
+    ctx = await makeAuth(options, { advanced: { disableOriginCheck: false }, emailAndPassword: { enabled: true } });
   });
   afterAll(() => ctx.close());
   const mkUser = async (name: string) =>
@@ -137,7 +137,7 @@ describe("unsubscribe endpoints", () => {
   });
 
   it("GET renders a form posting to the same page, by a relative action", async () => {
-    const token = await signUnsubscribe(secret, "u3", "a");
+    const token = await signUnsubscribe(secret, await mkUser("u3"), "a");
     const res = await ctx.auth.handler(new Request(url(token)));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
@@ -146,6 +146,118 @@ describe("unsubscribe endpoints", () => {
     expect(html).toContain('method="POST"');
     expect(html).toContain(`action="?t=${encodeURIComponent(token)}"`);
     expect(html).toContain('name="scope" value="all"');
+  });
+
+  it("the French page speaks French and lists one checkbox per marketing sequence", async () => {
+    const fr = await makeAuth({
+      ...options,
+      unsubscribe: { locale: "fr" },
+      sequences: [
+        ...options.sequences,
+        sequence("tx", {
+          start: on("signup"),
+          steps: [step("1d", { id: "1d", category: "transactional", template: () => ({ subject: "s", text: "t" }) })],
+        }),
+      ],
+    });
+    try {
+      const u8 = (
+        await fr.adapter.create<{ id: string }>({
+          model: "user",
+          data: { name: "u8", email: "u8@t.test", emailVerified: true, createdAt: new Date(), updatedAt: new Date() },
+        })
+      ).id;
+      const token = await signUnsubscribe(secret, u8, "a");
+      const html = await (await fr.auth.handler(new Request(url(token)))).text();
+      expect(html).toContain('lang="fr"');
+      expect(html).toContain("Se désabonner");
+      const done = await fr.auth.handler(
+        new Request(url(token), { method: "POST", headers: form, body: "List-Unsubscribe=One-Click" }),
+      );
+      expect(await done.text()).toContain("Votre désabonnement est enregistré.");
+      expect(html).toContain('name="keep:a"');
+      expect(html).not.toContain('name="keep:tx"');
+      expect(html).toContain('name="scope" value="all"');
+      expect(html).toContain(`action="unsubscribe/choices?t=${encodeURIComponent(token)}"`);
+      const bad = await fr.auth.handler(new Request(url("nope")));
+      expect(await bad.text()).toContain("invalide");
+    } finally {
+      await fr.close();
+    }
+  });
+
+  it("the choices form turns off every sequence left unchecked and never turns one on", async () => {
+    const own = await makeAuth({
+      ...options,
+      sequences: [
+        ...options.sequences,
+        sequence("b", {
+          start: on("signup"),
+          steps: [step("1d", { id: "1d", template: () => ({ subject: "s", text: "t" }) })],
+        }),
+      ],
+    });
+    try {
+      const s = createStore(own.adapter);
+      const id = (
+        await own.adapter.create<{ id: string }>({
+          model: "user",
+          data: { name: "c", email: "c@t.test", emailVerified: true, createdAt: new Date(), updatedAt: new Date() },
+        })
+      ).id;
+      await s.unsubscribe(id, "b", "user");
+      const token = await signUnsubscribe(secret, id, "a");
+      const choices = `http://localhost:3000/api/auth/nudge/unsubscribe/choices?t=${encodeURIComponent(token)}`;
+      // "a" is left unchecked, "b" is posted checked: a is turned off, b stays off.
+      const res = await own.auth.handler(new Request(choices, { method: "POST", headers: form, body: "keep%3Ab=1" }));
+      expect(res.status).toBe(200);
+      expect(await s.isUnsubscribed(id, "a")).toBe(true);
+      expect(await s.isUnsubscribed(id, "b")).toBe(true);
+      await s.unsubscribe(id, "suppressed", "bounce");
+      await s.resubscribe(id, "a");
+      const suppressed = await own.auth.handler(new Request(choices, { method: "POST", headers: form, body: "" }));
+      expect(await suppressed.text()).toContain("This address no longer receives our emails.");
+      expect(await s.isUnsubscribed(id, "a")).toBe(false);
+      expect(
+        (
+          await own.auth.handler(
+            new Request(choices.replace(token, "nope"), { method: "POST", headers: form, body: "" }),
+          )
+        ).status,
+      ).toBe(400);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it("with all already off, the page shows no choices and the choices form writes nothing", async () => {
+    const id = await mkUser("allOff");
+    await store().unsubscribe(id, "all", "user");
+    const token = await signUnsubscribe(secret, id, "a");
+    const html = await (await ctx.auth.handler(new Request(url(token)))).text();
+    expect(html).toContain("You are unsubscribed.");
+    expect(html).not.toContain('name="keep:a"');
+    const choices = `http://localhost:3000/api/auth/nudge/unsubscribe/choices?t=${encodeURIComponent(token)}`;
+    const res = await ctx.auth.handler(new Request(choices, { method: "POST", headers: form, body: "" }));
+    expect(await res.text()).toContain("You are unsubscribed.");
+    expect((await store().listUnsubscribes(id)).map((r) => r.scope)).toEqual(["all"]);
+  });
+
+  it("the choices form for a deleted user answers the invalid link page, not saved", async () => {
+    const token = await signUnsubscribe(secret, "deleted-user", "a");
+    const choices = `http://localhost:3000/api/auth/nudge/unsubscribe/choices?t=${encodeURIComponent(token)}`;
+    const res = await ctx.auth.handler(new Request(choices, { method: "POST", headers: form, body: "" }));
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("This unsubscribe link is invalid or incomplete.");
+  });
+
+  it("the page for a deleted user answers the invalid link page, no form", async () => {
+    const token = await signUnsubscribe(secret, "deleted-user", "a");
+    const res = await ctx.auth.handler(new Request(url(token)));
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("This unsubscribe link is invalid or incomplete.");
+    expect(html).not.toContain("<form");
   });
 
   it("an invalid or missing token answers 400 with HTML", async () => {
@@ -162,7 +274,7 @@ describe("unsubscribe endpoints", () => {
   });
 
   it("GET redirects to unsubscribe.redirectTo when set", async () => {
-    const own = await makePgAuth({ ...options, unsubscribe: { redirectTo: "https://app.test/bye?from=mail" } });
+    const own = await makeAuth({ ...options, unsubscribe: { redirectTo: "https://app.test/bye?from=mail" } });
     try {
       const token = await signUnsubscribe(secret, "u4", "a");
       const res = await own.auth.handler(new Request(url(token)));
