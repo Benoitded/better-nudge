@@ -1,4 +1,5 @@
 import type { DBAdapter, Where } from "better-auth/types";
+import { NAME_RE, ValidationError } from "./define";
 import type { Category, Mode, NudgeUser, SendStatus } from "./types";
 
 export interface Activity {
@@ -16,7 +17,8 @@ export interface SendRow {
   key: string;
   userId: string;
   sequence: string;
-  step: number;
+  /** The step id. */
+  step: string;
   anchor: Date;
   mode: Exclude<Mode, "off">;
   category: Category;
@@ -55,6 +57,7 @@ function toUser(row: Record<string, unknown> | null): NudgeUser | null {
   return {
     ...(row as NudgeUser),
     name: (row.name as string) ?? null,
+    emailVerified: row.emailVerified === true,
     banned: (row.banned as boolean) ?? null,
     role: (row.role as string) ?? null,
   };
@@ -140,20 +143,26 @@ export function createStore(adapter: DBAdapter) {
     /** Writes an activity row, keeping the earliest firstAt, the latest lastAt and the highest count. Used by backfill. */
     async mergeActivity(userId: string, event: string, firstAt: Date, lastAt: Date, count: number): Promise<void> {
       const key = activityKey(userId, event);
-      const existing = await getActivity(userId, event);
-      if (!existing) {
-        await adapter.create({ model: "nudgeActivity", data: { key, userId, event, firstAt, lastAt, count } });
-        return;
-      }
-      await adapter.update({
-        model: "nudgeActivity",
-        where: [eq("key", key)],
-        update: {
-          firstAt: existing.firstAt < firstAt ? existing.firstAt : firstAt,
-          lastAt: existing.lastAt > lastAt ? existing.lastAt : lastAt,
-          count: Math.max(existing.count, count),
-        },
-      });
+      const merge = async () => {
+        const existing = await getActivity(userId, event);
+        if (!existing) return false;
+        await adapter.update({
+          model: "nudgeActivity",
+          where: [eq("key", key)],
+          update: {
+            firstAt: existing.firstAt < firstAt ? existing.firstAt : firstAt,
+            lastAt: existing.lastAt > lastAt ? existing.lastAt : lastAt,
+            count: Math.max(existing.count, count),
+          },
+        });
+        return true;
+      };
+      if (await merge()) return;
+      // A live track may create the row in between: then the create fails on the key and the merge runs.
+      await createOr(
+        () => adapter.create({ model: "nudgeActivity", data: { key, userId, event, firstAt, lastAt, count } }),
+        merge,
+      );
     },
 
     /**
@@ -207,24 +216,57 @@ export function createStore(adapter: DBAdapter) {
     findSend,
 
     /**
-     * Claims a send key. False when the key exists, unless the row failed with a retryable error and has
-     * attempts left: then it is taken back to `claimed` with one more attempt.
+     * Claims a send key: "claimed", or "taken" when the key exists, unless the row failed with a retryable error
+     * and has attempts left (then it is taken back to `claimed` with one more attempt). "duplicate" when the
+     * create went through but another row has the same key: the database lacks the unique index, so this row is
+     * failed (not retryable) and must not be sent.
      */
-    async claimSend(row: NewSend): Promise<boolean> {
+    async claimSend(row: NewSend): Promise<"claimed" | "taken" | "duplicate"> {
+      let created: { id: string };
       try {
-        await adapter.create({
+        created = await adapter.create<Record<string, unknown>, { id: string }>({
           model: "nudgeSend",
           data: { ...row, retryable: true, attempts: 1, createdAt: new Date() },
         });
-        return true;
       } catch (err) {
         if (!(await findSend(row.key))) throw err;
-        return reclaim(row.key);
+        return (await reclaim(row.key)) ? "claimed" : "taken";
       }
+      const twins = await adapter.findMany({ model: "nudgeSend", where: [eq("key", row.key)], limit: 2 });
+      if (twins.length < 2) return "claimed";
+      await adapter.update({
+        model: "nudgeSend",
+        where: [eq("id", created.id)],
+        update: {
+          status: "failed",
+          retryable: false,
+          error: "duplicate claim (missing unique index on nudgeSend.key)",
+        },
+      });
+      return "duplicate";
     },
 
     async finishSend(key: string, patch: SendPatch): Promise<void> {
       await adapter.update({ model: "nudgeSend", where: [eq("key", key)], update: patch });
+    },
+
+    /**
+     * True when this step already went to this user (sent, or recorded in dry_run) after `since`, whatever the anchor.
+     * Catches an anchor that candidates() derives from now, which changes the key on every run.
+     */
+    async hasSendSince(sequence: string, step: string, userId: string, mode: Exclude<Mode, "off">, since: Date) {
+      const count = await adapter.count({
+        model: "nudgeSend",
+        where: [
+          eq("userId", userId),
+          eq("sequence", sequence),
+          eq("step", step),
+          eq("mode", mode),
+          { field: "status", operator: "in", value: ["sent", "dry_run"] },
+          { field: "createdAt", operator: "gt", value: since },
+        ],
+      });
+      return count > 0;
     },
 
     /** Marketing emails really sent (status sent) to a user since a date: the daily budget. */
@@ -307,16 +349,18 @@ export function createStore(adapter: DBAdapter) {
  * Fills nudgeActivity from a project's existing history, once at deployment.
  * An existing row keeps the earliest firstAt, the latest lastAt and the highest count.
  * @param store - The store.
- * @param event - The event name; "signup" is refused (it is read from user.createdAt).
+ * @param event - The event name; "signup" and invalid names are refused (signup is read from user.createdAt).
  * @param rows - One row per user; count defaults to 1.
  * @returns The number of rows written.
+ * @throws ValidationError on "signup" or an invalid event name.
  */
 export async function backfill(
   store: Store,
   event: string,
   rows: Array<{ userId: string; firstAt: Date; lastAt: Date; count?: number }>,
 ): Promise<number> {
-  if (event === "signup") throw new Error("signup cannot be backfilled: it is read from user.createdAt");
+  if (event === "signup") throw new ValidationError("signup cannot be backfilled: it is read from user.createdAt");
+  if (!NAME_RE.test(event)) throw new ValidationError(`invalid event name: ${event}`);
   for (const r of rows) await store.mergeActivity(r.userId, event, r.firstAt, r.lastAt, r.count ?? 1);
   return rows.length;
 }

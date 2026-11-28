@@ -26,7 +26,7 @@ export const nudgeSchema = {
       key: uniqueKey,
       userId: userRef,
       sequence: { type: "string", required: true },
-      step: { type: "number", required: true },
+      step: { type: "string", required: true },
       anchor: { type: "date", required: true },
       mode: { type: "string", required: true },
       category: { type: "string", required: true },

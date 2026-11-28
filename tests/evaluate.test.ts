@@ -3,7 +3,7 @@ import { last, on, sequence, step } from "../src/define";
 import { type Evaluated, evaluate, resolveOptions, sendKey } from "../src/engine/evaluate";
 import { planNudges } from "../src/engine/run";
 import { createStore, type NewSend } from "../src/store";
-import type { Category, NudgeOptions, SequenceDef } from "../src/types";
+import type { Candidate, Category, NudgeOptions, SequenceDef } from "../src/types";
 import { makePgAuth } from "./helpers/pgAuth";
 
 const NOW = new Date("2026-06-01T12:00:00.000Z");
@@ -18,7 +18,12 @@ const welcome = sequence("welcome", { start: on("signup"), steps: [mk("5d"), mk(
 const paused = sequence("paused", { start: last("search"), steps: [mk("10d")] });
 const receipt = sequence("receipt", { start: on("signup"), steps: [mk("5d", "transactional")] });
 
-const base: NudgeOptions = { secret: "s", from: "test@example.com", send: async () => {}, sequences: [welcome] };
+const base: NudgeOptions = {
+  secret: "test-nudge-secret-test-nudge-secret",
+  from: "test@example.com",
+  send: async () => {},
+  sequences: [welcome],
+};
 const h = await makePgAuth(base, { user: { additionalFields: { banned: { type: "boolean", required: false } } } });
 afterAll(() => h.close());
 const store = createStore(h.adapter);
@@ -42,10 +47,14 @@ async function makeUser(createdAt: Date, extra: Record<string, unknown> = {}): P
 
 const opts = (sequences: SequenceDef[]) => resolveOptions({ ...base, sequences }, "http://localhost:3000");
 
-/** The plan at NOW for these sequences, restricted to the given users. */
+/** Every evaluated row at NOW for these sequences, in config order, restricted to the given users. */
 async function plan(sequences: SequenceDef[], ...userIds: string[]) {
-  const rows = await planNudges(store, opts(sequences), NOW);
-  return rows.filter((r) => userIds.includes(r.userId)).map(({ sequence, step, skip }) => ({ sequence, step, skip }));
+  const out: Array<{ sequence: string; step: string; skip: string | null }> = [];
+  for (const seq of sequences)
+    for await (const e of evaluate(store, opts(sequences), seq, NOW))
+      if (userIds.includes(e.candidate.userId))
+        out.push({ sequence: seq.id, step: seq.steps[e.stepIndex].id, skip: e.skip });
+  return out;
 }
 
 async function evaluated(seq: SequenceDef, userId: string): Promise<Evaluated[]> {
@@ -58,7 +67,7 @@ const sendRow = (userId: string, key: string, patch: Partial<NewSend> = {}): New
   key,
   userId,
   sequence: "other",
-  step: 0,
+  step: "5d",
   anchor: NOW,
   mode: "live",
   category: "marketing",
@@ -77,13 +86,14 @@ describe("evaluate and planNudges", () => {
     expect(e).toMatchObject({ stepIndex: 0, mode: "dry_run", skip: null, candidate: { userId: id, data: {} } });
     expect(e.dueAt).toEqual(NOW);
     expect(e.user?.id).toBe(id);
-    expect(e.key).toBe(`dry_run:welcome:0:${id}:${Math.floor(createdAt.getTime() / 1000)}`);
-    expect(e.key).toBe(sendKey("dry_run", "welcome", 0, id, createdAt));
-    const rows = (await planNudges(store, opts([welcome]), NOW)).filter((r) => r.userId === id);
+    expect(e.key).toBe(`dry_run:welcome:5d:${id}:${Math.floor(createdAt.getTime() / 1000)}`);
+    expect(e.key).toBe(sendKey("dry_run", "welcome", "5d", id, createdAt));
+    const rows = (await planNudges(store, opts([welcome]), NOW)).rows.filter((r) => r.userId === id);
     expect(rows).toEqual([
       {
         sequence: "welcome",
-        step: 0,
+        mode: "dry_run",
+        step: "5d",
         userId: id,
         email: e.user?.email,
         anchor: createdAt.toISOString(),
@@ -103,8 +113,8 @@ describe("evaluate and planNudges", () => {
     await store.upsertActivity(after, "search", ago(4 * DAY));
     const before = await makeUser(ago(5 * DAY));
     await store.upsertActivity(before, "search", ago(6 * DAY));
-    expect(await plan([welcome], after)).toEqual([{ sequence: "welcome", step: 0, skip: "stopped" }]);
-    expect(await plan([welcome], before)).toEqual([{ sequence: "welcome", step: 0, skip: null }]);
+    expect(await plan([welcome], after)).toEqual([{ sequence: "welcome", step: "5d", skip: "stopped" }]);
+    expect(await plan([welcome], before)).toEqual([{ sequence: "welcome", step: "5d", skip: null }]);
   });
 
   it('last("search"): tracking again moves the anchor, previous due step disappears', async () => {
@@ -120,8 +130,8 @@ describe("evaluate and planNudges", () => {
     const id = await makeUser(ago(5 * DAY));
     await store.unsubscribe(id, "all");
     expect(await plan([welcome, receipt], id)).toEqual([
-      { sequence: "welcome", step: 0, skip: "unsubscribed" },
-      { sequence: "receipt", step: 0, skip: null },
+      { sequence: "welcome", step: "5d", skip: "unsubscribed" },
+      { sequence: "receipt", step: "5d", skip: null },
     ]);
   });
 
@@ -129,14 +139,14 @@ describe("evaluate and planNudges", () => {
     const id = await makeUser(ago(5 * DAY));
     await store.upsertActivity(id, "search", ago(10 * DAY));
     expect(await plan([welcome, paused], id)).toEqual([
-      { sequence: "welcome", step: 0, skip: null },
-      { sequence: "paused", step: 0, skip: null },
+      { sequence: "welcome", step: "5d", skip: null },
+      { sequence: "paused", step: "10d", skip: null },
     ]);
     await store.claimSend(sendRow(id, `sent:${id}`));
     await store.finishSend(`sent:${id}`, { status: "sent", sentAt: ago(HOUR) });
     expect(await plan([welcome, paused], id)).toEqual([
-      { sequence: "welcome", step: 0, skip: "budget" },
-      { sequence: "paused", step: 0, skip: "budget" },
+      { sequence: "welcome", step: "5d", skip: "budget" },
+      { sequence: "paused", step: "10d", skip: "budget" },
     ]);
   });
 
@@ -144,7 +154,7 @@ describe("evaluate and planNudges", () => {
     const stillEligible = vi.fn(() => false);
     const eligible = sequence("eligible", { start: on("signup"), steps: [mk("5d")], stillEligible });
     const id = await makeUser(ago(5 * DAY));
-    expect(await plan([eligible], id)).toEqual([{ sequence: "eligible", step: 0, skip: "not_eligible" }]);
+    expect(await plan([eligible], id)).toEqual([{ sequence: "eligible", step: "5d", skip: "not_eligible" }]);
     expect(stillEligible).toHaveBeenCalledWith(
       expect.objectContaining({ userId: id, user: expect.objectContaining({ id }) }),
     );
@@ -153,22 +163,22 @@ describe("evaluate and planNudges", () => {
     const unsub = await makeUser(ago(5 * DAY));
     await store.unsubscribe(unsub, "eligible");
     stillEligible.mockClear();
-    expect(await plan([eligible], unsub)).toEqual([{ sequence: "eligible", step: 0, skip: "unsubscribed" }]);
+    expect(await plan([eligible], unsub)).toEqual([{ sequence: "eligible", step: "5d", skip: "unsubscribed" }]);
     expect(stillEligible).not.toHaveBeenCalledWith(expect.objectContaining({ userId: unsub }));
 
     const banned = await makeUser(ago(5 * DAY), { banned: true });
-    expect(await plan([welcome], banned)).toEqual([{ sequence: "welcome", step: 0, skip: "no_recipient" }]);
+    expect(await plan([welcome], banned)).toEqual([{ sequence: "welcome", step: "5d", skip: "no_recipient" }]);
   });
 
   it('existing send row with same key → "already_sent", unless it failed retryably with attempts left', async () => {
     const createdAt = ago(5 * DAY);
     const id = await makeUser(createdAt);
-    const key = sendKey("dry_run", "welcome", 0, id, createdAt);
+    const key = sendKey("dry_run", "welcome", "5d", id, createdAt);
     await store.claimSend(sendRow(id, key, { sequence: "welcome", mode: "dry_run" }));
     await store.finishSend(key, { status: "failed", retryable: true, error: "boom" });
-    expect(await plan([welcome], id)).toEqual([{ sequence: "welcome", step: 0, skip: null }]);
+    expect(await plan([welcome], id)).toEqual([{ sequence: "welcome", step: "5d", skip: null }]);
     await store.finishSend(key, { status: "failed", retryable: false, error: "send timed out" });
-    expect(await plan([welcome], id)).toEqual([{ sequence: "welcome", step: 0, skip: "already_sent" }]);
+    expect(await plan([welcome], id)).toEqual([{ sequence: "welcome", step: "5d", skip: "already_sent" }]);
   });
 
   it("mode off (setMode) → nothing planned for that sequence; live in the admin wins over the config", async () => {
@@ -177,9 +187,9 @@ describe("evaluate and planNudges", () => {
     await store.setMode("muted", "live", "admin");
     const [e] = await evaluated(muted, id);
     expect(e.mode).toBe("live");
-    expect(e.key.startsWith("live:muted:0:")).toBe(true);
+    expect(e.key.startsWith("live:muted:5d:")).toBe(true);
     await store.setMode("muted", "off", "admin");
-    expect(await plan([muted, receipt], id)).toEqual([{ sequence: "receipt", step: 0, skip: null }]);
+    expect(await plan([muted, receipt], id)).toEqual([{ sequence: "receipt", step: "5d", skip: null }]);
   });
 
   it('candidates() returning anchor = now → "unstable_anchor" and one console.warn', async () => {
@@ -197,9 +207,9 @@ describe("evaluate and planNudges", () => {
         steps: [mk("5d")],
       });
       expect(await plan([custom], a, b, c)).toEqual([
-        { sequence: "custom", step: 0, skip: "unstable_anchor" },
-        { sequence: "custom", step: 0, skip: "unstable_anchor" },
-        { sequence: "custom", step: 0, skip: null },
+        { sequence: "custom", step: "5d", skip: "unstable_anchor" },
+        { sequence: "custom", step: "5d", skip: "unstable_anchor" },
+        { sequence: "custom", step: "5d", skip: null },
       ]);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith(
@@ -212,13 +222,73 @@ describe("evaluate and planNudges", () => {
     }
   });
 
+  it('candidates(): a string anchor is coerced, a garbage anchor or a non-string userId is skipped "error"', async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const a = await makeUser(ago(DAY));
+      const b = await makeUser(ago(DAY));
+      const rows = [
+        { userId: a, anchor: ago(5 * DAY).toISOString() },
+        { userId: b, anchor: "not a date" },
+        { userId: 42, anchor: ago(5 * DAY) },
+      ] as unknown as Candidate[];
+      const custom = sequence("custom-rows", { candidates: async () => rows, steps: [mk("5d")] });
+      const out: Array<{ userId: string; skip: string | null }> = [];
+      for await (const e of evaluate(store, opts([custom]), custom, NOW))
+        out.push({ userId: e.candidate.userId, skip: e.skip });
+      expect(out).toEqual([
+        { userId: a, skip: null },
+        { userId: b, skip: "error" },
+        { userId: "42", skip: "error" },
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        "[better-nudge] sequence custom-rows: candidates() returned an invalid row (userId must be a string, anchor a valid date)",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("planNudges counts each outcome per sequence, lists only rows due, and reports a failing sequence", async () => {
+    const id = await makeUser(ago(5 * DAY));
+    await store.unsubscribe(id, "all");
+    const other = await makeUser(ago(5 * DAY));
+    const broken = sequence("broken", {
+      candidates: async () => {
+        throw new Error("crm down\nat line 2");
+      },
+      steps: [mk("5d")],
+    });
+    const onlyThese = sequence("only", {
+      candidates: async () => [id, other].map((userId) => ({ userId, anchor: ago(5 * DAY) })),
+      steps: [mk("5d")],
+      mode: "live",
+    });
+    const p = await planNudges(store, opts([broken, onlyThese]), NOW);
+    expect(p.errors).toEqual({ broken: "crm down" });
+    expect(p.counts).toEqual({ broken: {}, only: { unsubscribed: 1, due: 1 } });
+    expect(p.rows).toMatchObject([{ sequence: "only", mode: "live", userId: other, skip: null }]);
+    expect(p.truncated).toBe(false);
+  });
+
+  it("a transactional step escapes the daily budget", async () => {
+    const id = await makeUser(ago(5 * DAY));
+    await store.claimSend(sendRow(id, `budget-tx:${id}`));
+    await store.finishSend(`budget-tx:${id}`, { status: "sent", sentAt: ago(HOUR) });
+    expect(await plan([welcome, receipt], id)).toEqual([
+      { sequence: "welcome", step: "5d", skip: "budget" },
+      { sequence: "receipt", step: "5d", skip: null },
+    ]);
+  });
+
   it("planNudges writes nothing: every table keeps its row count", async () => {
     const id = await makeUser(ago(5 * DAY));
     await store.upsertActivity(id, "search", ago(10 * DAY));
     const models = ["user", "nudgeActivity", "nudgeSend", "nudgeSetting", "nudgeUnsubscribe"];
     const counts = () => Promise.all(models.map((model) => h.adapter.count({ model })));
     const before = await counts();
-    expect((await planNudges(store, opts([welcome, paused, receipt]), NOW)).length).toBeGreaterThan(0);
+    expect((await planNudges(store, opts([welcome, paused, receipt]), NOW)).rows.length).toBeGreaterThan(0);
     expect(await counts()).toEqual(before);
   });
 
@@ -230,8 +300,17 @@ describe("evaluate and planNudges", () => {
       );
     }
     const wanted = new Set(ids);
-    const rows = (await planNudges(store, opts([receipt]), NOW)).filter((r) => wanted.has(r.userId));
+    const rows = [];
+    for await (const e of evaluate(store, opts([receipt]), receipt, NOW))
+      if (wanted.has(e.candidate.userId)) rows.push(e);
     expect(rows).toHaveLength(1200);
-    expect(new Set(rows.map((r) => r.userId)).size).toBe(1200);
+    expect(rows.every((e) => e.skip === null)).toBe(true);
+    expect(new Set(rows.map((e) => e.candidate.userId)).size).toBe(1200);
+
+    // The plan lists the first 500 due and counts all of them.
+    const p = await planNudges(store, opts([receipt]), NOW);
+    expect(p.rows).toHaveLength(500);
+    expect(p.truncated).toBe(true);
+    expect(p.counts.receipt.due).toBeGreaterThanOrEqual(1200);
   });
 });

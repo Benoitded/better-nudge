@@ -11,7 +11,7 @@ import type { NudgeOptions } from "../../src/types";
  * Needed wherever `unique` must be enforced: the memory adapter ignores it.
  * @param options - The nudge plugin options.
  * @param extra - Extra Better Auth options merged on top (optional).
- * @returns The auth instance, its adapter, and a close function for afterAll.
+ * @returns The auth instance, its adapter, the PGlite database (raw checks in tests only), and a close function.
  */
 export async function makePgAuth(options: NudgeOptions, extra?: Partial<BetterAuthOptions>) {
   const db = new PGlite();
@@ -26,5 +26,5 @@ export async function makePgAuth(options: NudgeOptions, extra?: Partial<BetterAu
   await (await getMigrations(auth.options)).runMigrations();
   const { adapter } = await auth.$context;
   // The adapter is typed by this exact config; the store takes the plain DBAdapter.
-  return { auth, adapter: adapter as DBAdapter, close: () => db.close() };
+  return { auth, adapter: adapter as DBAdapter, db, close: () => db.close() };
 }

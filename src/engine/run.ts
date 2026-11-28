@@ -1,13 +1,11 @@
 import { renderTemplate, TimeoutError, withTimeout } from "../render";
 import type { Store } from "../store";
-import type { NudgeUser, PlanRow, RunReport, SequenceReport } from "../types";
+import type { NudgeUser, Plan, RunReport, SequenceReport } from "../types";
 import { signUnsubscribe, unsubscribeUrl } from "../unsubscribe";
-import { type Evaluated, evaluate, type Resolved } from "./evaluate";
+import { type Evaluated, errorText, evaluate, type Resolved } from "./evaluate";
 
 type RunOptions = Resolved & { basePath: string };
-type Outcome = "already_sent" | "sent" | "dryRun" | "failed";
-
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 500);
+type Outcome = "already_sent" | "duplicate" | "sent" | "dryRun" | "failed";
 
 /**
  * Claims, renders and (in live mode) sends one evaluated row with no skip, then records how it ended.
@@ -16,7 +14,8 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : String
  * @param opts - The run options.
  * @param e - The evaluated row (skip null, so it has a user with an email).
  * @param now - The run time, used as sentAt so the daily budget counts this run's sends.
- * @returns How the row ended; "already_sent" when another run holds the key.
+ * @returns How the row ended; "already_sent" when another run holds the key, "duplicate" when the claim found a
+ * twin row (no unique index on the key: nothing is sent).
  */
 async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date): Promise<Outcome> {
   const { seq, candidate, stepIndex, key, mode } = e;
@@ -27,7 +26,7 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
     key,
     userId: user.id,
     sequence: seq.id,
-    step: stepIndex,
+    step: step.id,
     anchor: candidate.anchor,
     mode,
     category: step.category,
@@ -35,7 +34,8 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
     to,
     subject: "",
   });
-  if (!claimed) return "already_sent";
+  if (claimed === "taken") return "already_sent";
+  if (claimed === "duplicate") return "duplicate";
   const fail = async (err: unknown, retryable: boolean, subject?: string): Promise<Outcome> => {
     await store.finishSend(key, { status: "failed", retryable, error: errorText(err), subject, to });
     return "failed";
@@ -47,16 +47,17 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
       : undefined;
   let email: Awaited<ReturnType<typeof renderTemplate>>;
   try {
-    email = await renderTemplate(step, {
+    const rendering = renderTemplate(step, {
       user,
       data: candidate.data ?? {},
       sequence: seq.id,
-      step: stepIndex,
+      step: step.id,
       anchor: candidate.anchor,
       locale: opts.locale?.(user),
       unsubscribeUrl: unsubscribe,
       appUrl: opts.appUrl,
     });
+    email = await withTimeout(rendering, opts.callbackTimeoutMs, "template timed out");
   } catch (err) {
     // A broken template will not fix itself on a retry.
     return fail(err, false);
@@ -94,8 +95,9 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
 /**
  * One run: every sequence in config order, each due row claimed, rendered and sent (or recorded in dry_run).
  * Rows are taken one at a time from evaluate, so this run's own sends count against the daily budget.
- * Stops the whole run with `tripped: true` when a row would be claimed beyond maxPerRun claims. A sequence that
- * throws is reported with its `error` and the run goes on with the next one.
+ * Stops the whole run with `tripped: true` when a live row would be claimed beyond maxPerRun live claims (dry_run
+ * rows send nothing, so they do not count). A sequence that throws is reported with its `error` and the run goes on
+ * with the next one.
  * @param store - The store.
  * @param opts - The resolved options and Better Auth's basePath.
  * @param now - The run time (default: now, optional).
@@ -108,6 +110,7 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
   );
   const report: RunReport = { startedAt: now.toISOString(), durationMs: 0, tripped: false, perSequence };
   let claims = 0;
+  let duplicates = false;
   try {
     run: for (const seq of opts.sequences) {
       const r = perSequence[seq.id];
@@ -118,15 +121,25 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
             r.skipped[e.skip] = (r.skipped[e.skip] ?? 0) + 1;
             continue;
           }
-          if (claims >= opts.maxPerRun) {
+          const live = e.mode === "live";
+          if (live && claims >= opts.maxPerRun) {
             report.tripped = true;
             break run;
           }
           const outcome = await deliver(store, opts, e, now);
           if (outcome === "already_sent") {
             r.skipped.already_sent = (r.skipped.already_sent ?? 0) + 1;
+            continue;
+          }
+          if (live) claims++;
+          if (outcome === "duplicate") {
+            if (!duplicates)
+              console.error(
+                "[better-nudge] duplicate claims: nudgeSend.key has no unique index, those emails were not sent",
+              );
+            duplicates = true;
+            r.failed++;
           } else {
-            claims++;
             r[outcome]++;
           }
         }
@@ -142,27 +155,44 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
   return report;
 }
 
+const PLAN_ROWS = 500;
+
 /**
- * The next run, read only: every due candidate of every sequence, in config order, with its skip reason.
+ * The next run, read only: every sequence in config order, counted by outcome ("due" or the skip reason), with the
+ * first 500 rows due listed. A sequence that throws is reported in `errors` and the plan goes on.
  * @param store - The store.
  * @param opts - The resolved options.
  * @param now - The run time (default: now, optional).
- * @returns One row per due candidate.
+ * @returns The plan.
  */
-export async function planNudges(store: Store, opts: Resolved, now = new Date()): Promise<PlanRow[]> {
-  const rows: PlanRow[] = [];
+export async function planNudges(store: Store, opts: Resolved, now = new Date()): Promise<Plan> {
+  const plan: Plan = { rows: [], counts: {}, truncated: false, errors: {} };
   for (const seq of opts.sequences) {
-    for await (const e of evaluate(store, opts, seq, now)) {
-      rows.push({
-        sequence: seq.id,
-        step: e.stepIndex,
-        userId: e.candidate.userId,
-        email: e.user?.email ?? null,
-        anchor: e.candidate.anchor.toISOString(),
-        dueAt: e.dueAt.toISOString(),
-        skip: e.skip,
-      });
+    const counts: Plan["counts"][string] = {};
+    plan.counts[seq.id] = counts;
+    try {
+      for await (const e of evaluate(store, opts, seq, now)) {
+        const outcome = e.skip ?? "due";
+        counts[outcome] = (counts[outcome] ?? 0) + 1;
+        if (e.skip) continue;
+        if (plan.rows.length === PLAN_ROWS) {
+          plan.truncated = true;
+          continue;
+        }
+        plan.rows.push({
+          sequence: seq.id,
+          mode: e.mode,
+          step: seq.steps[e.stepIndex].id,
+          userId: e.candidate.userId,
+          email: e.user?.email ?? null,
+          anchor: e.candidate.anchor.toISOString(),
+          dueAt: e.dueAt.toISOString(),
+          skip: null,
+        });
+      }
+    } catch (err) {
+      plan.errors[seq.id] = errorText(err);
     }
   }
-  return rows;
+  return plan;
 }

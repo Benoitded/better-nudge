@@ -1,12 +1,15 @@
+import { betterAuth } from "better-auth";
+import { memoryAdapter } from "better-auth/adapters/memory";
 import type { DBAdapter } from "better-auth/types";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { on, sequence, step } from "../src/define";
+import { nudge } from "../src/plugin";
 import { type Activity, backfill, createStore, type NewSend, type Store } from "../src/store";
 import type { NudgeOptions } from "../src/types";
 import { makePgAuth } from "./helpers/pgAuth";
 
 const options: NudgeOptions = {
-  secret: "s",
+  secret: "test-nudge-secret-test-nudge-secret",
   from: "test@example.com",
   send: async () => {},
   sequences: [
@@ -64,7 +67,7 @@ function newSend(userId: string, key: string, patch: Partial<NewSend> = {}): New
     key,
     userId,
     sequence: "a",
-    step: 0,
+    step: "1d",
     anchor: new Date("2026-01-01T00:00:00Z"),
     mode: "live",
     category: "marketing",
@@ -122,6 +125,27 @@ describe("activity", () => {
     await expect(backfill(store, "signup", [{ userId, firstAt: d(1), lastAt: d(1) }])).rejects.toThrow();
   });
 
+  it("backfill alongside live tracking: a create that loses the race falls back to the merge", async () => {
+    const userId = await makeUser();
+    const d = (day: number) => new Date(`2026-01-${String(day).padStart(2, "0")}T00:00:00Z`);
+    await store.upsertActivity(userId, "raced", d(10));
+    // The first read misses the row a live track has just written, as in a real race.
+    let misses = 1;
+    const racy = createStore({
+      ...adapter,
+      findOne: async (args) => (args.model === "nudgeActivity" && misses-- > 0 ? null : adapter.findOne(args)),
+    } as DBAdapter);
+    await backfill(racy, "raced", [{ userId, firstAt: d(2), lastAt: d(3), count: 4 }]);
+    expect(await store.getActivity(userId, "raced")).toMatchObject({ firstAt: d(2), lastAt: d(10), count: 4 });
+  });
+
+  it("backfill refuses an invalid event name", async () => {
+    const d = new Date();
+    await expect(backfill(store, "Bad:Name", [{ userId: "u", firstAt: d, lastAt: d }])).rejects.toThrow(
+      "invalid event name: Bad:Name",
+    );
+  });
+
   it("listActivity pages: 1200 rows, pages of 500 return 500/500/200 via the cursor", async () => {
     const base = Date.parse("2025-01-01T00:00:00Z");
     await trackMany(1200, "page", (i) => new Date(base + i * 60_000));
@@ -144,23 +168,23 @@ describe("activity", () => {
 describe("sends", () => {
   it("claimSend returns true then false for the same key; Promise.all of 5 claims → exactly one true", async () => {
     const userId = await makeUser();
-    expect(await store.claimSend(newSend(userId, `k1:${userId}`))).toBe(true);
-    expect(await store.claimSend(newSend(userId, `k1:${userId}`))).toBe(false);
+    expect(await store.claimSend(newSend(userId, `k1:${userId}`))).toBe("claimed");
+    expect(await store.claimSend(newSend(userId, `k1:${userId}`))).toBe("taken");
     const results = await Promise.all(
       Array.from({ length: 5 }, () => store.claimSend(newSend(userId, `k2:${userId}`))),
     );
-    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(results.filter((r) => r === "claimed")).toHaveLength(1);
   });
 
   it("claimSend reclaims a failed retryable row until attempts reaches 3", async () => {
     const userId = await makeUser();
     const key = `retry:${userId}`;
     for (let attempt = 1; attempt <= 3; attempt++) {
-      expect(await store.claimSend(newSend(userId, key))).toBe(true);
+      expect(await store.claimSend(newSend(userId, key))).toBe("claimed");
       expect((await store.findSend(key))?.attempts).toBe(attempt);
       await store.finishSend(key, { status: "failed", error: "boom" });
     }
-    expect(await store.claimSend(newSend(userId, key))).toBe(false);
+    expect(await store.claimSend(newSend(userId, key))).toBe("taken");
   });
 
   it("claimSend reclaims concurrently once: Promise.all of 5 on a failed key → exactly one true, attempts 2", async () => {
@@ -169,7 +193,7 @@ describe("sends", () => {
     await store.claimSend(newSend(userId, key));
     await store.finishSend(key, { status: "failed", retryable: true, error: "boom" });
     const results = await Promise.all(Array.from({ length: 5 }, () => store.claimSend(newSend(userId, key))));
-    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(results.filter((r) => r === "claimed")).toHaveLength(1);
     expect(await store.findSend(key)).toMatchObject({ status: "claimed", attempts: 2 });
   });
 
@@ -177,10 +201,35 @@ describe("sends", () => {
     const userId = await makeUser();
     await store.claimSend(newSend(userId, `nr:${userId}`));
     await store.finishSend(`nr:${userId}`, { status: "failed", retryable: false, error: "send timed out" });
-    expect(await store.claimSend(newSend(userId, `nr:${userId}`))).toBe(false);
+    expect(await store.claimSend(newSend(userId, `nr:${userId}`))).toBe("taken");
     await store.claimSend(newSend(userId, `cl:${userId}`));
-    expect(await store.claimSend(newSend(userId, `cl:${userId}`))).toBe(false);
+    expect(await store.claimSend(newSend(userId, `cl:${userId}`))).toBe("taken");
     expect((await store.findSend(`cl:${userId}`))?.attempts).toBe(1);
+  });
+
+  it("claimSend on a database without the unique index: the duplicate is failed and not claimed", async () => {
+    // The memory adapter does not enforce `unique`, like a hand-written schema that lost the index.
+    const auth = betterAuth({ database: memoryAdapter({}), plugins: [nudge(options)] });
+    const mem = (await auth.$context).adapter as DBAdapter;
+    const memStore = createStore(mem);
+    const now = new Date();
+    const user = await mem.create<{ id: string }>({
+      model: "user",
+      data: { name: "m", email: "m@example.com", emailVerified: false, createdAt: now, updatedAt: now },
+    });
+    const userId = user.id;
+    const key = `nouniq:${userId}`;
+    expect(await memStore.claimSend(newSend(userId, key))).toBe("claimed");
+    expect(await memStore.claimSend(newSend(userId, key))).toBe("duplicate");
+    const rows = await mem.findMany<{ status: string; retryable: boolean; error: string | null }>({
+      model: "nudgeSend",
+      where: [{ field: "key", value: key }],
+    });
+    expect(rows.map((r) => r.status).sort()).toEqual(["claimed", "failed"]);
+    expect(rows.find((r) => r.status === "failed")).toMatchObject({
+      retryable: false,
+      error: "duplicate claim (missing unique index on nudgeSend.key)",
+    });
   });
 
   it("countMarketingSentSince ignores transactional, dry_run and rows older than since", async () => {
@@ -245,7 +294,7 @@ describe("users", () => {
     const createdAt = new Date("2020-03-01T00:00:00Z");
     const id = await makeUser(createdAt);
     const user = await store.getUser(id);
-    expect(user).toMatchObject({ id, createdAt, banned: null, role: null });
+    expect(user).toMatchObject({ id, createdAt, emailVerified: false, banned: null, role: null });
     expect(user?.email).toMatch(/@example\.com$/);
     const second = await makeUser(createdAt);
     const window = [new Date("2020-02-01"), new Date("2020-04-01")] as const;

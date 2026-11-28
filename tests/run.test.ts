@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sequence, step } from "../src/define";
+import { last, sequence, step } from "../src/define";
 import { resolveOptions, sendKey } from "../src/engine/evaluate";
 import { runNudges } from "../src/engine/run";
 import { createStore, type Store } from "../src/store";
@@ -13,7 +13,12 @@ const DAY = 24 * HOUR;
 const ANCHOR = new Date(NOW.getTime() - 5 * DAY);
 const later = (ms: number) => new Date(NOW.getTime() + ms);
 
-const base: NudgeOptions = { secret: "s", from: "test@example.com", send: async () => {}, sequences: [] };
+const base: NudgeOptions = {
+  secret: "test-nudge-secret-test-nudge-secret",
+  from: "test@example.com",
+  send: async () => {},
+  sequences: [],
+};
 const h = await makePgAuth(base);
 afterAll(() => h.close());
 const store = createStore(h.adapter);
@@ -44,7 +49,7 @@ function seqFor(
   });
 }
 
-const liveKey = (seq: string, userId: string) => sendKey("live", seq, 0, userId, ANCHOR);
+const liveKey = (seq: string, userId: string) => sendKey("live", seq, "5d", userId, ANCHOR);
 
 type Send = NudgeOptions["send"];
 const okSend = () => vi.fn<Send>(async () => ({ id: "re_1" }));
@@ -96,7 +101,7 @@ describe("runNudges", () => {
       user: { id },
       data: {},
       sequence: "run-live",
-      step: 0,
+      step: "5d",
       anchor: ANCHOR,
       appUrl: "http://localhost:3000",
     });
@@ -110,6 +115,20 @@ describe("runNudges", () => {
     });
     expect(info).toHaveBeenCalledTimes(1);
     expect(JSON.parse(info.mock.calls[0][0] as string)).toEqual({ nudge: "run", ...report });
+  });
+
+  it("adding a step before an already-sent one does not resend it", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const candidates = async () => [{ userId: id, anchor: ANCHOR }];
+    const mk = (after: "2d" | "5d" | "10d") => step(after, { template: tpl });
+    const before = sequence("run-insert", { candidates, steps: [mk("5d"), mk("10d")], mode: "live" });
+    await run([before], send);
+    expect(send).toHaveBeenCalledTimes(1);
+    const after = sequence("run-insert", { candidates, steps: [mk("2d"), mk("5d"), mk("10d")], mode: "live" });
+    const report = await run([after], send, {}, later(HOUR));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report.perSequence["run-insert"].skipped).toEqual({ already_sent: 1 });
   });
 
   it("two runNudges in parallel send once", async () => {
@@ -140,7 +159,7 @@ describe("runNudges", () => {
     const report = await run([seq], send);
     expect(send).not.toHaveBeenCalled();
     expect(report.perSequence["run-dry"]).toMatchObject({ sent: 0, dryRun: 1 });
-    expect(await store.findSend(sendKey("dry_run", "run-dry", 0, id, ANCHOR))).toMatchObject({
+    expect(await store.findSend(sendKey("dry_run", "run-dry", "5d", id, ANCHOR))).toMatchObject({
       status: "dry_run",
       subject: "Hello",
       to: await emailOf(id),
@@ -178,13 +197,15 @@ describe("runNudges", () => {
     expect(fourth.perSequence["run-throws"].skipped).toEqual({ already_sent: 1 });
   });
 
-  it("a send error is cut to 500 characters", async () => {
-    const id = await makeUser();
-    const send = vi.fn<Send>(async () => {
-      throw new Error("x".repeat(600));
+  it("a send error is cut to its first line, 200 characters at most", async () => {
+    const [a, b] = [await makeUser(), await makeUser()];
+    const aEmail = await emailOf(a);
+    const send = vi.fn<Send>(async (email) => {
+      throw new Error(email.to === aEmail ? "x".repeat(600) : "provider refused\nparameters: secret@example.com");
     });
-    await run([seqFor("run-long-error", [id])], send);
-    expect((await store.findSend(liveKey("run-long-error", id)))?.error).toHaveLength(500);
+    await run([seqFor("run-long-error", [a, b])], send, { dailyBudget: 5 });
+    expect((await store.findSend(liveKey("run-long-error", a)))?.error).toHaveLength(200);
+    expect((await store.findSend(liveKey("run-long-error", b)))?.error).toBe("provider refused");
   });
 
   it("a send that never resolves times out, is not retryable, and the run goes on (Review Focus 4)", async () => {
@@ -214,7 +235,7 @@ describe("runNudges", () => {
       key,
       userId: id,
       sequence: "run-crash",
-      step: 0,
+      step: "5d",
       anchor: ANCHOR,
       mode: "live",
       category: "marketing",
@@ -227,6 +248,79 @@ describe("runNudges", () => {
     expect(send).not.toHaveBeenCalled();
     expect(report.perSequence["run-crash"].skipped).toEqual({ already_sent: 1 });
     expect(await store.findSend(key)).toMatchObject({ status: "claimed" });
+  });
+
+  it("a template that never resolves fails with template timed out, not retryable", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const template: Template = () => new Promise(() => {});
+    const report = await run([seqFor("run-tpl-hangs", [id], { template })], send, { callbackTimeoutMs: 50 });
+    expect(send).not.toHaveBeenCalled();
+    expect(report.perSequence["run-tpl-hangs"]).toMatchObject({ failed: 1 });
+    expect(await store.findSend(liveKey("run-tpl-hangs", id))).toMatchObject({
+      status: "failed",
+      retryable: false,
+      error: "template timed out",
+    });
+  });
+
+  it('a stillEligible that never resolves skips "error" and the run goes on', async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const seq = sequence("run-elig-hangs", {
+      candidates: async () => [{ userId: id, anchor: ANCHOR }],
+      steps: [step("5d", { template: tpl })],
+      stillEligible: () => new Promise(() => {}),
+      mode: "live",
+    });
+    const report = await run([seq, seqFor("run-elig-hangs-next", [await makeUser()])], send, {
+      callbackTimeoutMs: 50,
+    });
+    expect(report.perSequence["run-elig-hangs"].skipped).toEqual({ error: 1 });
+    expect(report.perSequence["run-elig-hangs-next"].sent).toBe(1);
+  });
+
+  it("a candidates() that never resolves fails its sequence with candidates timed out", async () => {
+    const seq = sequence("run-cand-hangs", {
+      candidates: () => new Promise(() => {}),
+      steps: [step("5d", { template: tpl })],
+      mode: "live",
+    });
+    const report = await run([seq], okSend(), { callbackTimeoutMs: 50 });
+    expect(report.perSequence["run-cand-hangs"].error).toBe("candidates timed out");
+  });
+
+  it("an anchor derived from now (now - 7d each run) sends once across two runs an hour apart", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const seq = sequence("run-now-anchor", {
+      candidates: async ({ now }) => [{ userId: id, anchor: new Date(now.getTime() - 7 * DAY) }],
+      steps: [step("7d", { template: tpl, category: "transactional" })],
+      mode: "live",
+    });
+    await run([seq], send);
+    const again = await run([seq], send, {}, later(HOUR));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(again.perSequence["run-now-anchor"].skipped).toEqual({ already_sent: 1 });
+  });
+
+  it("an activity anchor that moves between the scan and the send is not sent", async () => {
+    const id = await makeUser();
+    await store.upsertActivity(id, "run_reread", new Date(NOW.getTime() - 10 * DAY));
+    const send = okSend();
+    const seq = sequence("run-reread", {
+      start: last("run_reread"),
+      steps: [step("10d", { template: tpl })],
+      // Runs right before the send: the person comes back in between.
+      stillEligible: async ({ userId }) => {
+        await store.upsertActivity(userId, "run_reread", new Date(NOW.getTime() - HOUR));
+        return true;
+      },
+      mode: "live",
+    });
+    const report = await run([seq], send);
+    expect(send).not.toHaveBeenCalled();
+    expect(report.perSequence["run-reread"].skipped).toEqual({ stopped: 1 });
   });
 
   it("a template with no body fails with template returned no body (Review Focus 3)", async () => {
@@ -297,6 +391,20 @@ describe("runNudges", () => {
     expect(report.perSequence["run-breaker-b"]).toEqual({ sent: 0, dryRun: 0, failed: 0, skipped: {} });
   });
 
+  it("dry_run claims do not count toward maxPerRun", async () => {
+    const users = [];
+    for (let i = 0; i < 3; i++) users.push(await makeUser());
+    const send = okSend();
+    const report = await run(
+      [seqFor("run-breaker-dry", users, { mode: "dry_run" }), seqFor("run-breaker-live", users.slice(0, 2))],
+      send,
+      { maxPerRun: 2 },
+    );
+    expect(report.perSequence["run-breaker-dry"].dryRun).toBe(3);
+    expect(report.perSequence["run-breaker-live"].sent).toBe(2);
+    expect(report.tripped).toBe(false);
+  });
+
   it("maxPerRun 2 with exactly 2 due: not tripped", async () => {
     const users = [await makeUser(), await makeUser()];
     const report = await run([seqFor("run-breaker-exact", users)], okSend(), { maxPerRun: 2 });
@@ -337,7 +445,10 @@ describe("runNudges", () => {
       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     });
     const token = new URL(url).searchParams.get("t") as string;
-    expect(await verifyUnsubscribe("s", token)).toEqual({ userId: id, scope: "run-mkt" });
+    expect(await verifyUnsubscribe("test-nudge-secret-test-nudge-secret", token)).toEqual({
+      userId: id,
+      scope: "run-mkt",
+    });
 
     const other = await makeUser();
     const tx = vi.fn(tpl);
@@ -408,6 +519,20 @@ describe("runNudges", () => {
     const again = await run([seqFor("run-finish-a", [a])], send, {}, later(HOUR));
     expect(again.perSequence["run-finish-a"].skipped).toEqual({ already_sent: 1 });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("a duplicate claim (no unique index) is not sent and is logged once", async () => {
+    const [a, b] = [await makeUser(), await makeUser()];
+    const send = okSend();
+    // As if the key's unique index were missing: every claim finds a twin row.
+    const noIndex: Store = { ...store, claimSend: async () => "duplicate" as const };
+    const report = await run([seqFor("run-dup", [a, b])], send, { dailyBudget: 5 }, NOW, noIndex);
+    expect(send).not.toHaveBeenCalled();
+    expect(report.perSequence["run-dup"]).toMatchObject({ sent: 0, failed: 2 });
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      "[better-nudge] duplicate claims: nudgeSend.key has no unique index, those emails were not sent",
+    );
   });
 
   it("the report line is emitted even when a sequence fails", async () => {

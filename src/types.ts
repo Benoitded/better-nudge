@@ -1,3 +1,6 @@
+import type { InferOptionSchema } from "better-auth/types";
+import type { nudgeSchema } from "./schema";
+
 export type Duration = `${number}${"h" | "d" | "w"}`;
 export type Category = "marketing" | "transactional";
 export type Mode = "off" | "dry_run" | "live";
@@ -16,6 +19,7 @@ export interface NudgeUser {
   id: string;
   email: string;
   name?: string | null;
+  emailVerified: boolean;
   createdAt: Date;
   banned?: boolean | null;
   role?: string | null;
@@ -31,7 +35,8 @@ export interface TemplateContext {
   user: NudgeUser;
   data: Record<string, unknown>;
   sequence: string;
-  step: number;
+  /** The step id. */
+  step: string;
   anchor: Date;
   locale?: string;
   unsubscribeUrl?: string;
@@ -48,9 +53,12 @@ export interface Candidate {
   anchor: Date;
   data?: Record<string, unknown>;
 }
+export type CandidateInput = Omit<Candidate, "anchor"> & { anchor: Date | string | number };
 export type StopFn = (c: Candidate & { user: NudgeUser }) => boolean | Promise<boolean>;
 
 export interface StepDef {
+  /** Stable id, part of the send key (default: `after`). */
+  id: string;
   after: Duration;
   afterMs: number;
   template: Template;
@@ -60,7 +68,8 @@ export interface StepDef {
 export interface SequenceDef {
   id: string;
   start?: Trigger;
-  candidates?: (args: { now: Date; window: { from: Date; to: Date } }) => Promise<Candidate[]>;
+  /** May return the anchor as a Date, an ISO string or a timestamp; invalid rows are skipped "error". */
+  candidates?: (args: { now: Date; window: { from: Date; to: Date } }) => Promise<CandidateInput[]>;
   steps: StepDef[];
   stopWhen: Array<Trigger | StopFn>;
   stillEligible?: StopFn;
@@ -86,11 +95,15 @@ export interface NudgeOptions {
   dailyBudget?: number;
   maxPerRun?: number;
   sendTimeoutMs?: number;
+  /** Time limit of the project's callbacks: templates, stop functions, stillEligible, candidates() (default 30000). */
+  callbackTimeoutMs?: number;
   locale?: (user: NudgeUser) => string | undefined;
   appUrl?: string;
   isAdmin?: (user: NudgeUser) => boolean;
   unsubscribe?: { redirectTo?: string };
   testRecipient?: string;
+  /** Renames the plugin's tables or columns, like any Better Auth plugin: `{ nudgeSend: { modelName: "nudge_sends" } }`. */
+  schema?: InferOptionSchema<typeof nudgeSchema>;
 }
 
 export interface SequenceReport {
@@ -108,10 +121,19 @@ export interface RunReport {
 }
 export interface PlanRow {
   sequence: string;
-  step: number;
+  mode: "live" | "dry_run";
+  step: string;
   userId: string;
   email: string | null;
   anchor: string;
   dueAt: string;
   skip: SkipReason | null;
+}
+/** The next run, read only: the first 500 emails due, and per sequence the count of each outcome. */
+export interface Plan {
+  rows: PlanRow[];
+  counts: Record<string, Partial<Record<SkipReason | "due", number>>>;
+  truncated: boolean;
+  /** Sequences whose evaluation threw (candidates(), the database), with the error. */
+  errors: Record<string, string>;
 }

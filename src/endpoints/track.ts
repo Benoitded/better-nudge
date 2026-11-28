@@ -1,5 +1,6 @@
 import { APIError, createAuthEndpoint, sessionMiddleware } from "better-auth/api";
 import { track } from "../activity";
+import { ValidationError } from "../define";
 import { backfill, createStore } from "../store";
 
 // zod is Better Auth's own dependency and is not resolvable from here, so bodies are checked by hand.
@@ -24,14 +25,15 @@ const need = (v: unknown, name: string): string => {
 const OWN_EVENTS = new Set(["login", "email_verified"]);
 
 /**
- * Wraps a track call so a refused event becomes a 400 instead of a 500.
+ * Wraps a track or backfill call so a refused input becomes a 400. Anything else (a database error) goes on as a
+ * 500, whose body Better Auth keeps generic.
  * @param run - The call.
  */
 async function refuse400(run: () => Promise<unknown>): Promise<void> {
   try {
     await run();
   } catch (err) {
-    throw bad(err instanceof Error ? err.message : "invalid request");
+    throw err instanceof ValidationError ? bad(err.message) : err;
   }
 }
 

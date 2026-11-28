@@ -11,5 +11,6 @@
     "types": ["node"],
     "isolatedModules": true
   },
-  "include": ["src", "tests", "*.ts"]
+  "include": ["src", "tests", "*.ts"],
+  "exclude": ["tests/exact-optional.test-d.ts"]
 }

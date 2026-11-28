@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "exactOptionalPropertyTypes": true },
+  "exclude": [],
+  "include": ["tests/exact-optional.test-d.ts"]
+}

@@ -3,6 +3,9 @@ import type { Category, Duration, Mode, SequenceDef, StepDef, StopFn, Template, 
 
 export const NAME_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 
+/** A refused input (a bad event name, a bad sequence): the endpoints answer it with a 400. */
+export class ValidationError extends Error {}
+
 /**
  * Trigger on the first occurrence of an event.
  * @param event - Event name (or the reserved "signup", "login", "email_verified").
@@ -20,14 +23,16 @@ export const last = (event: string): Trigger => ({ kind: "last", event });
 /**
  * Defines one email of a sequence.
  * @param after - Delay after the anchor, such as "5d".
- * @param opts - The template, the category (default "marketing") and optional preview data.
+ * @param opts - The template, the step id (default: `after`), the category (default "marketing") and optional preview data.
  * @returns The step definition with its delay in milliseconds.
  */
 export function step(
   after: Duration,
-  opts: { template: Template; category?: Category; preview?: Record<string, unknown> },
+  opts: { id?: string; template: Template; category?: Category; preview?: Record<string, unknown> },
 ): StepDef {
   return {
+    // The id is part of the send key: a stable id lets steps be inserted or removed without resending.
+    id: opts.id ?? after,
     after,
     afterMs: parseDuration(after),
     template: opts.template,
@@ -65,24 +70,31 @@ export function sequence(
 export function validateSequences(seqs: SequenceDef[]): void {
   const ids = new Set<string>();
   for (const s of seqs) {
-    if (!NAME_RE.test(s.id)) throw new Error(`invalid sequence id: ${s.id}`);
-    if (ids.has(s.id)) throw new Error(`duplicate sequence id: ${s.id}`);
+    if (!NAME_RE.test(s.id)) throw new ValidationError(`invalid sequence id: ${s.id}`);
+    // "all" is the scope of an unsubscribe from everything.
+    if (s.id === "all") throw new ValidationError('sequence id "all" is reserved');
+    if (ids.has(s.id)) throw new ValidationError(`duplicate sequence id: ${s.id}`);
     ids.add(s.id);
-    if (s.steps.length === 0) throw new Error(`${s.id} has no steps`);
-    if (!s.start === !s.candidates) throw new Error(`${s.id} needs exactly one of start or candidates`);
-    for (let i = 1; i < s.steps.length; i++) {
-      if (s.steps[i].afterMs < s.steps[i - 1].afterMs) throw new Error(`steps of ${s.id} must be in ascending order`);
+    if (s.steps.length === 0) throw new ValidationError(`${s.id} has no steps`);
+    if (!s.start === !s.candidates) throw new ValidationError(`${s.id} needs exactly one of start or candidates`);
+    const stepIds = new Set<string>();
+    for (const [i, st] of s.steps.entries()) {
+      if (!NAME_RE.test(st.id)) throw new ValidationError(`invalid step id: ${st.id} in ${s.id}`);
+      if (stepIds.has(st.id)) throw new ValidationError(`duplicate step id ${st.id} in ${s.id}`);
+      stepIds.add(st.id);
+      if (i > 0 && st.afterMs < s.steps[i - 1].afterMs)
+        throw new ValidationError(`steps of ${s.id} must be in ascending order`);
     }
     if (s.start) checkTrigger(s.start);
     for (const w of s.stopWhen) {
       if (typeof w === "function") continue;
       checkTrigger(w);
-      if (w.event === "signup") throw new Error("signup cannot be a stop condition");
+      if (w.event === "signup") throw new ValidationError("signup cannot be a stop condition");
     }
   }
 }
 
 function checkTrigger(t: Trigger): void {
-  if (!NAME_RE.test(t.event)) throw new Error(`invalid event name: ${t.event}`);
-  if (t.event === "signup" && t.kind === "last") throw new Error("signup can only be used with on()");
+  if (!NAME_RE.test(t.event)) throw new ValidationError(`invalid event name: ${t.event}`);
+  if (t.event === "signup" && t.kind === "last") throw new ValidationError("signup can only be used with on()");
 }

@@ -6,7 +6,7 @@ import type { NudgeOptions } from "../src/types";
 import { makePgAuth } from "./helpers/pgAuth";
 
 const options: NudgeOptions = {
-  secret: "s",
+  secret: "test-nudge-secret-test-nudge-secret",
   from: "test@example.com",
   send: async () => {},
   sequences: [
@@ -81,6 +81,22 @@ describe("activity recording", () => {
     expect((await post("viewed")).status).toBe(200);
     expect((await store.getActivity(response.user.id, "viewed"))?.count).toBe(1);
     expect((await post("login")).status).toBe(400);
+    expect((await post("Bad:Name")).status).toBe(400);
+
+    // A database error is a 500 that does not leak the driver's message.
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const orig = h.adapter.incrementOne;
+    h.adapter.incrementOne = async () => {
+      throw new Error("relation nudgeActivity: secret-db-detail");
+    };
+    try {
+      const res = await post("viewed");
+      expect(res.status).toBe(500);
+      expect(await res.text()).not.toContain("secret-db-detail");
+    } finally {
+      h.adapter.incrementOne = orig;
+      spy.mockRestore();
+    }
   });
 
   it("nudgeBackfill writes rows from ISO dates", async () => {
@@ -91,6 +107,9 @@ describe("activity recording", () => {
     });
     expect(out.written).toBe(1);
     expect((await store.getActivity(id, "old"))?.firstAt).toEqual(new Date(iso));
+    await expect(
+      h.auth.api.nudgeBackfill({ body: { event: "Bad:Name", rows: [{ userId: id, firstAt: iso, lastAt: iso }] } }),
+    ).rejects.toMatchObject({ statusCode: 400 });
   });
 
   it("signing in records a login activity and the app's own hook still runs", async () => {
@@ -108,6 +127,22 @@ describe("activity recording", () => {
     await internalAdapter.updateUser(id, { emailVerified: true });
     await internalAdapter.updateUser(id, { name: "Other", emailVerified: true });
     expect((await store.getActivity(id, "email_verified"))?.count).toBe(1);
+  });
+
+  it("a user verified before install who updates their name gets no email_verified activity", async () => {
+    const user = await h.adapter.create<{ id: string }>({
+      model: "user",
+      data: {
+        name: "V",
+        email: "verified@example.com",
+        emailVerified: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+    const { internalAdapter } = await h.auth.$context;
+    await internalAdapter.updateUser(user.id, { name: "Renamed" });
+    expect(await store.getActivity(user.id, "email_verified")).toBeNull();
   });
 
   it("track refuses signup and invalid names", async () => {

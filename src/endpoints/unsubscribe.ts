@@ -1,10 +1,9 @@
 import { createAuthEndpoint } from "better-auth/api";
+import { escapeHtml as esc } from "../render";
 import { createStore } from "../store";
 import type { NudgeOptions } from "../types";
 import { verifyUnsubscribe } from "../unsubscribe";
-
-const esc = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+import { resolveRequest } from "./shared";
 
 const CSS = `body{font:16px/1.5 system-ui,sans-serif;max-width:28rem;margin:12vh auto;padding:0 1rem;color:#111;background:#fff}
 button{font:inherit;padding:.5rem 1rem;margin-top:1rem;cursor:pointer}label{display:block}
@@ -34,9 +33,14 @@ export function unsubscribeEndpoints(options: NudgeOptions) {
         const t = String((ctx.query as { t?: string } | undefined)?.t ?? "");
         if (!(await verifyUnsubscribe(options.secret, t))) return invalid();
         const redirectTo = options.unsubscribe?.redirectTo;
-        if (redirectTo)
-          return new Response(null, { status: 302, headers: { location: `${redirectTo}?t=${encodeURIComponent(t)}` } });
-        const action = `${new URL(ctx.request?.url ?? "http://x").pathname}?t=${encodeURIComponent(t)}`;
+        if (redirectTo) {
+          // Keeps any query string redirectTo already has; a relative redirectTo is resolved against appUrl.
+          const location = new URL(redirectTo, resolveRequest(options, ctx).appUrl);
+          location.searchParams.set("t", t);
+          return new Response(null, { status: 302, headers: { location: location.toString() } });
+        }
+        // Relative: the form posts back to this very page, whatever host or proxy served it.
+        const action = `?t=${encodeURIComponent(t)}`;
         return page(
           200,
           "Stop receiving these emails?",
@@ -60,7 +64,9 @@ export function unsubscribeEndpoints(options: NudgeOptions) {
         const token = await verifyUnsubscribe(options.secret, t);
         if (!token) return invalid();
         const body = (ctx.body ?? {}) as Record<string, unknown>;
-        const scope = body.scope === "all" ? "all" : token.scope;
+        // A mail client's one-click (RFC 8058) cannot ask which list: it unsubscribes from all marketing.
+        // The page sends the token's sequence, or "all" when its checkbox is ticked.
+        const scope = body["List-Unsubscribe"] === "One-Click" || body.scope === "all" ? "all" : token.scope;
         // A deleted user has nothing left to send to (and the foreign key would refuse the row).
         const user = await ctx.context.adapter.findOne({
           model: "user",

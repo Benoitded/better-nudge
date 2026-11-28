@@ -1,6 +1,9 @@
+import { mergeSchema } from "better-auth/db";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { track } from "./activity";
 import { validateSequences } from "./define";
+import { adminEndpoints } from "./endpoints/admin";
+import { runEndpoints } from "./endpoints/run";
 import { trackEndpoints } from "./endpoints/track";
 import { unsubscribeEndpoints } from "./endpoints/unsubscribe";
 import { nudgeSchema } from "./schema";
@@ -15,16 +18,31 @@ const logFailure = (what: string, err: unknown) => console.error(`[better-nudge]
  * @returns The plugin, with its options kept for the engine and endpoints.
  */
 export function nudge(options: NudgeOptions) {
+  if (typeof options.secret !== "string" || options.secret.length < 32) {
+    throw new Error("nudge secret must be at least 32 characters");
+  }
   validateSequences(options.sequences);
   return {
     id: "nudge",
-    schema: nudgeSchema,
+    // mergeSchema writes into the object it gets: clone, so two instances never share renamed tables.
+    schema: mergeSchema(structuredClone(nudgeSchema), options.schema),
     options,
-    endpoints: { ...trackEndpoints(), ...unsubscribeEndpoints(options) },
+    endpoints: {
+      ...trackEndpoints(),
+      ...unsubscribeEndpoints(options),
+      ...runEndpoints(options),
+      ...adminEndpoints(options),
+    },
     init(ctx) {
       // Better Auth runs `after` hooks once the surrounding transaction has committed, and the store
       // relies on a failed insert being re-read, which a Postgres transaction cannot do: so use the root adapter.
       const store = createStore(ctx.adapter);
+      // Better Auth's update hooks get no where clause, so the previous emailVerified cannot be read. An update
+      // counts as the verification when its own payload sets emailVerified to true; `before` notes it under the
+      // request context (shared with `after`), so a verified user who only changes their name records nothing.
+      // shortcut: two concurrent server-side updates outside a request share one slot, upgrade if that shows up.
+      const verifying = new WeakMap<object, number>();
+      const outsideRequest = {};
       return {
         options: {
           databaseHooks: {
@@ -41,7 +59,16 @@ export function nudge(options: NudgeOptions) {
             },
             user: {
               update: {
-                after: async (user) => {
+                before: async (data, context) => {
+                  if (data.emailVerified !== true) return;
+                  const slot = context ?? outsideRequest;
+                  verifying.set(slot, (verifying.get(slot) ?? 0) + 1);
+                },
+                after: async (user, context) => {
+                  const slot = context ?? outsideRequest;
+                  const pending = verifying.get(slot) ?? 0;
+                  if (pending === 0) return;
+                  verifying.set(slot, pending - 1);
                   try {
                     if (user?.emailVerified && !(await store.getActivity(user.id, "email_verified"))) {
                       await track(store, user.id, "email_verified");

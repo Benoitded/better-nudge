@@ -8,18 +8,28 @@
     "node": ">=20"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "exports": {
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
-    }
+    },
+    "./client": {
+      "types": "./dist/client.d.mts",
+      "import": "./dist/client.mjs"
+    },
+    "./react": {
+      "types": "./dist/react/index.d.mts",
+      "import": "./dist/react/index.mjs"
+    },
+    "./react/styles.css": "./dist/react/styles.css"
   },
   "scripts": {
     "build": "tsdown",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsdown && tsc --noEmit -p tsconfig.exact.json",
     "lint": "biome check ."
   },
   "peerDependencies": {
@@ -38,10 +48,17 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
     "@electric-sql/pglite": "^0.5.17",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "better-auth": "1.7.7",
+    "happy-dom": "^21.0.4",
     "kysely": "0.29.9",
     "kysely-pglite-dialect": "1.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsdown": "^0.23.7",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
