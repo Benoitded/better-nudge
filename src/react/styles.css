@@ -538,13 +538,38 @@
   background: var(--nudge-faint);
 }
 
-/* Sequences: a ledger, one grid per row, the same columns in every row. */
+/* Sequences: a ledger, one grid shared by the head and every row (subgrid), so the mode column fits its longest
+   word in any language and still lines up. Without subgrid each row keeps its own fixed columns. */
+.nudge-ledger {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px 72px 80px 64px minmax(112px, max-content);
+  column-gap: 16px;
+}
+
+.nudge-ledger > .nudge-list,
+.nudge-ledger-item {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.nudge-ledger-item > * {
+  grid-column: 1 / -1;
+}
+
 .nudge-ledger-row {
   display: grid;
+  grid-column: 1 / -1;
   grid-template-columns: minmax(0, 1fr) 180px 72px 80px 64px 112px;
   align-items: center;
   gap: 16px;
   padding: 14px 0;
+}
+
+@supports (grid-template-columns: subgrid) {
+  .nudge-ledger-row {
+    grid-template-columns: subgrid;
+  }
 }
 
 .nudge-ledger-head {
@@ -680,6 +705,7 @@
 
 .nudge-mode-btn {
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   gap: 6px;
   margin-right: -8px;
@@ -1572,18 +1598,30 @@
     display: none;
   }
 
-  .nudge-ledger-row {
-    grid-template-columns: repeat(3, auto) 1fr;
-    gap: 10px 16px;
+  .nudge-ledger,
+  .nudge-ledger > .nudge-list,
+  .nudge-ledger-item {
+    display: block;
   }
 
-  .nudge-ledger-title,
-  .nudge-spark {
-    grid-column: 1 / -1;
+  /* Wraps rather than squeezes: a long mode word ("Test (dry-run)") moves to its own line, on the right. */
+  .nudge-ledger-row:not(.nudge-ledger-head) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+  }
+
+  .nudge-ledger-title {
+    flex: 1 0 100%;
   }
 
   .nudge-spark {
+    flex: 0 0 calc(100% - 40px);
     margin-left: 40px;
+  }
+
+  .nudge-ledger-row > .nudge-mode {
+    margin-left: auto;
   }
 
   .nudge-ledger-row > .nudge-num {

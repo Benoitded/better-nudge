@@ -258,7 +258,7 @@ export function PeopleTab({ client, l, locale }: TabProps) {
                             <button
                               type="button"
                               className={cx("nudge-link")}
-                              aria-label={`${r.action === "unsubscribe" ? l.unsubscribe : l.resubscribe}: ${r.label}`}
+                              aria-label={`${r.action === "unsubscribe" ? l.unsubscribe : l.resubscribe}${l.labelValueSeparator}${r.label}`}
                               onClick={() =>
                                 act(r.action === "unsubscribe" ? person.unsubscribe(r.id) : person.resubscribe(r.id))
                               }

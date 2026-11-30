@@ -126,13 +126,18 @@ export interface StepDef {
 export interface StepPreview {
   /** The recipient's `user.name`. */
   name?: string;
+  /**
+   * Other fields of the recipient, for templates that read the app's own user fields (`ctx.user.prenom`): `{ prenom:
+   * "Camille" }`. The playground offers one input per string, labelled by `labels`. `id` and `email` stay the admin's.
+   */
+  user?: Record<string, unknown>;
   /** The `locale` the template receives (default: the `locale` option for the admin). */
   locale?: string;
   /** The template's `data`: list every field the template reads, the playground offers one input per string. */
   data?: Record<string, unknown>;
   /**
-   * The playground's label for a field of `data`, by key: `{ city: "City of the search" }`. Without one the key is
-   * shown in words (`trialEnds` reads "Trial ends").
+   * The playground's label for a field of `data` or `user`, by key: `{ city: "City of the search" }`. Without one the
+   * key is shown in words (`trialEnds` reads "Trial ends").
    */
   labels?: Record<string, string>;
   /** The organization of an organization sequence (default name "Sample organization", slug "sample"). */
@@ -222,6 +227,12 @@ export interface NudgeOptions {
   };
   appUrl?: string;
   isAdmin?: (user: NudgeUser) => boolean;
+  /**
+   * Where the admin preview finds the images a template attaches inline (`<img src="cid:logo">`): a URL by content id,
+   * `{ logo: "https://example.com/logo.png" }`, or a function returning one (undefined leaves the reference as is).
+   * Applied to the preview's html only, never to a sent email, test sends included.
+   */
+  previewAssets?: Record<string, string> | ((id: string) => string | undefined);
   /** `locale` is the language of the built-in unsubscribe page (default "en"). */
   unsubscribe?: { redirectTo?: string; locale?: "en" | "fr" };
   testRecipient?: string;

@@ -18,6 +18,8 @@ export const defaultLabels = {
   yesterday: "Yesterday",
   cancel: "Cancel",
   close: "Close",
+  /** Between a label and its value ("Sent: 3"); French puts a narrow no-break space before the colon. */
+  labelValueSeparator: ": ",
 
   // Sequences
   summarySent: "{n} email sent in the last 30 days.|{n} emails sent in the last 30 days.",

@@ -16,6 +16,7 @@ export const frLabels: Labels = {
   yesterday: "Hier",
   cancel: "Annuler",
   close: "Fermer",
+  labelValueSeparator: "\u202f: ",
 
   summarySent: "{n} email envoyé ces 30 derniers jours.|{n} emails envoyés ces 30 derniers jours.",
   summaryDryRun: "{n} enregistré en simulation.|{n} enregistrés en simulation.",

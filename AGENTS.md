@@ -52,7 +52,6 @@ Vitest and tsdown need Node 22. The plugin itself supports Node 20: CI builds on
 | `tests/helpers/` | `makeAuth.ts` (picks the database), `pgAuth.ts` (PGlite), `sqliteAuth.ts`, `drizzleAuth.ts`, `prismaAuth.ts` and `prismaSetup.ts` (generates the client) |
 | `tests/fixtures/` | the Drizzle and Prisma schemas `npx auth generate` wrote and their migrations (generated, not linted; see `CONTRIBUTING.md` to regenerate) |
 | `examples/` | compiled by `pnpm typecheck`: `next/`, `cloudflare/`, and `readme/` (one file per README snippet) |
-| `docs/superpowers/` | design specs and plans, in French (history, not user docs) |
 | `docs/benchmarks.md`, `scripts/bench.ts` | the engine benchmark and its numbers before and after the chunked checks |
 
 ## Invariants (never break these)

@@ -299,7 +299,7 @@ export default function Page() {
 Five tabs, kept in `?nudgeTab=`, and on the right how many emails the next run would send (live sequences only). That count, "stopped now" and the steps' "due now" come from the plan, which evaluates every sequence: it loads only once the Sequences or Next run tab is shown, is shared by both, and loads again once after a mode change, however many changes come in meanwhile.
 
 - **Sequences**: one sentence on the last 30 days (emails sent, dry runs, how many due now are held back because the person already acted, unsubscribes), then a ledger: per sequence a bar per day for the last 30 days (hover one for its date and counts), sent, **stopped now**, failed, and the mode as a dot and a word that opens a menu (Off, Dry run, Live, one line of help each; going live asks first). A row opens on its steps: day, subject (rendered with the sample values when the row first opens, then kept for the session), sent, how many the next run would send (live) or record (dry run), failed, "Preview" (opens the Emails tab on it) and "Send test", then where the sequence starts, what stops it and who it writes to.
-- **Emails**: every step in a playground (`?nudgeTab=emails&email=<sequence>.<step>` links to one). Render it with **sample values** (the step's `preview`, each field editable: the name, the string fields of `data` under their `labels` or their key in words, the organization) or for **a real person** found by email, in a language, on a desktop or phone width; **Values** highlights each injected value, **Variables** shows its name (`{user.name}`, `{data.city}`, `{organization.name}`, `{unsubscribeUrl}`). "Send me a test" sends the same render to you; it waits while you type and while the preview renders, so the test is what the screen shows.
+- **Emails**: every step in a playground (`?nudgeTab=emails&email=<sequence>.<step>` links to one). Render it with **sample values** (the step's `preview`, each field editable: the name, the string fields of `user` and `data` under their `labels` or their key in words, the organization) or for **a real person** found by email (their own user fields and start-event data only, never the step's samples: a field they lack shows the template's fallback), in a language, on a desktop or phone width; **Values** highlights each injected value, **Variables** shows its name (`{user.name}`, `{user.prenom}`, `{data.city}`, `{organization.name}`, `{unsubscribeUrl}`). "Send me a test" sends the same render to you; it waits while you type and while the preview renders, so the test is what the screen shows.
 - **Next run**: the read-only plan: how many are due live and in dry run, per sequence how many are due and why the others are skipped, then the first 500 emails due.
 - **Sent**: the history by day, searchable by address, filtered by sequence and by status (each with its count, stuck included). A send opens beside the list (Escape closes it): what it means (a refused address can be suppressed from there; a stuck one is explained), its provider id, attempts and a timeline read from its row. A send cut short before its template rendered has no stored subject, and says so.
 - **People**: look one person up by email: their last 100 emails (stuck ones marked) and, sequence by sequence, whether they receive it, with Unsubscribe or Resubscribe; "Unsubscribe from all", "Suppress" and "Lift suppression", each after an inline confirmation, and a JSON export of that admin view, last 100 emails only: for a full access request use `auth.api.nudgeExportUser`.
@@ -316,15 +316,27 @@ step("10d", {
   preview: {
     name: "Sam",
     locale: "fr",
+    // Your own user fields (Better Auth's additionalFields), read as ctx.user.prenom.
+    user: { prenom: "Camille" },
     data: { city: "Lyon", trialEnds: "2026-12-01" },
     // Optional: a field's label in the playground (default: its key in words, "Trial ends").
-    labels: { city: "City of the search" },
+    labels: { city: "City of the search", prenom: "First name" },
     organization: { name: "Rivera Lab" },
   },
 });
 ```
 
-Variables mode renders the email a second time with a marker in place of each string value, then finds each marker in the output; no template is parsed or evaluated. A value is found as is, HTML-escaped or URL-encoded. Only string values in the text are highlighted: a value inside an attribute (a link's `href`) or a `title`, `style`, `script` or `textarea` element stays as it is, and numbers, dates and other non-strings are never marked. One the template changes (cuts to a first name, upper-cases, reformats) cannot be located: that field then shows unhighlighted, with a note, rather than a guess. A template that throws on a marker (`new URL(data.link)`) still previews, unhighlighted.
+Variables mode renders the email a second time with a marker in place of each string value, then finds each marker in the output; no template is parsed or evaluated. A value is found as is, HTML-escaped or URL-encoded. Only string values in the text are highlighted: a value inside an attribute (a link's `href`) or a `title`, `style`, `script` or `textarea` element stays as it is, and numbers, dates and other non-strings are never marked. One the template changes (cuts to a first name, upper-cases, reformats) cannot be located: that field then shows unhighlighted, with a note, rather than a guess. A template that throws on a marker (`new URL(data.link)`) still previews, unhighlighted. Every string field of the user is marked but its `id`, so a template that branches on one (`user.role === "pro"`) previews unhighlighted too.
+
+`user` sets the recipient's other fields in the preview, merged over yours (the admin's); `id` and `email` always stay yours, so a test still comes to you. A template that attaches its logo inline (`<img src="cid:logo">` and an attachment your `send` adds) shows a broken image in the preview, which has no attachment: map each content id to a URL with `previewAssets` ([`examples/readme/options.ts`](examples/readme/options.ts)). It changes the preview's html only, never what is sent, test sends included:
+
+```ts
+nudge({
+  // ...
+  previewAssets: { logo: "https://example.com/logo.png" },
+  // or a function: (id) => `https://example.com/email/${id}.png`
+});
+```
 
 Mount it behind your own admin guard; the routes check `isAdmin` as well. By default `isAdmin` splits `user.role` on commas (how Better Auth's admin plugin stores several roles) and looks for `admin`, so `"user, admin"` passes; pass your own for anything else: `nudge({ isAdmin: (user) => user.role === "owner" })` (see [`examples/readme/options.ts`](examples/readme/options.ts)).
 
@@ -334,7 +346,9 @@ The admin and the preferences component speak French with `locale="fr"` or `labe
 <NudgeAdmin client={authClient} locale="fr" labels={{ ...frLabels, sends: "Envoyés" }} />
 ```
 
-Styling is one stylesheet with `nudge-` prefixed classes and CSS variables you can override on `:root` or `.nudge-admin`: `--nudge-accent`, `--nudge-bg`, `--nudge-fg`, `--nudge-muted`, `--nudge-border`, `--nudge-radius`, `--nudge-font`, `--nudge-mono`, `--nudge-success`, `--nudge-danger`, `--nudge-warning` (stuck sends), `--nudge-mark` and `--nudge-var-fg` / `--nudge-var-bg` (the highlighted values and variable names of the Emails tab). The email frame reads them from the admin, with `--nudge-fg` as the text of a highlighted value, so the marks follow the scheme; under `unstyled` the frame gets no highlight style.
+`labelValueSeparator` joins a label and its value wherever the admin writes both ("Sent: 3" in a stacked row, the accessible names): `": "` in English, `"\u202f: "` in French (a narrow no-break space before the colon).
+
+Styling is one stylesheet with `nudge-` prefixed classes and CSS variables you can override on `:root` or `.nudge-admin`: `--nudge-accent`, `--nudge-bg`, `--nudge-fg`, `--nudge-muted`, `--nudge-border`, `--nudge-radius`, `--nudge-font`, `--nudge-mono`, `--nudge-success`, `--nudge-danger`, `--nudge-warning` (stuck sends), `--nudge-mark` and `--nudge-var-fg` / `--nudge-var-bg` (the highlighted values and variable names of the Emails tab). The email frame reads them from the admin (`--nudge-mono` included, for the variable names), with `--nudge-fg` as the text of a highlighted value, so the marks follow the scheme; under `unstyled` the frame gets no highlight style.
 
 Dark mode follows, from the closest: the component's `colorScheme` prop (`"light"`, `"dark"`, or `"system"`, the default), then your app's own theme on an ancestor (`data-theme="dark"` or `"light"`, or a `.dark` or `.light` class, as next-themes and Tailwind set on `<html>`), then the OS. So a manual theme toggle needs no remapping; to pin one look whatever the page does, pass `<NudgeAdmin client={authClient} colorScheme="dark" />` (every component takes the prop). Under a pinned scheme or a theme class below `<html>`, set your variable overrides on `.nudge-admin` / `.nudge-prefs` rather than `:root`. The built-in unsubscribe page has no app around it and follows the OS.
 
@@ -671,6 +685,7 @@ Tested against Postgres (PGlite) and SQLite (Node's `node:sqlite`, Node 22.5 or 
 | `locale` | none | `(user) => string`, given to templates |
 | `appUrl` | origin of `baseURL` | Base of the links; Better Auth refuses form posts from an origin it does not trust |
 | `isAdmin` | `admin` among the comma-separated `user.role` | Guard of the admin routes |
+| `previewAssets` | none | `{ [contentId]: url }` or `(id) => url`: the inline `cid:` images of the admin preview |
 | `unsubscribe` | `{ locale: "en" }` | `redirectTo` for your own page, `locale` `"en"` or `"fr"` of the built-in one |
 | `testRecipient` | none | Sends every live email there (staging) |
 | `schema` | none | Renames the plugin's tables or columns |

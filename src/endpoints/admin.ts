@@ -118,6 +118,7 @@ const rules = (s: SequenceDef) => ({
 /** The sample values of a preview: the step's own `preview`, then what the admin typed. */
 interface Sample {
   name?: string | undefined;
+  user?: Record<string, unknown> | undefined;
   data?: Record<string, unknown> | undefined;
   organization?: { name?: string | undefined; slug?: string | undefined } | undefined;
 }
@@ -136,6 +137,7 @@ function readSample(v: unknown): Sample | undefined {
   // An empty string is a name (the template's fallback shows); to use the step's own, leave the field out.
   if (v.name !== undefined && typeof v.name !== "string") throw refuse("INVALID_INPUT", "sample.name must be a string");
   if (v.data !== undefined && !isObject(v.data)) throw refuse("INVALID_INPUT", "sample.data must be an object");
+  if (v.user !== undefined && !isObject(v.user)) throw refuse("INVALID_INPUT", "sample.user must be an object");
   const org = v.organization;
   if (
     org !== undefined &&
@@ -143,6 +145,25 @@ function readSample(v: unknown): Sample | undefined {
   )
     throw refuse("INVALID_INPUT", "sample.organization must be { name?, slug? } strings");
   return v as Sample;
+}
+
+/**
+ * Points the html's inline images (`cid:logo`, in an attribute or a CSS `url()`) at the `previewAssets` URLs.
+ * @param html - The rendered html.
+ * @param assets - The `previewAssets` option (optional).
+ * @returns The html, unchanged without the option or for an id it does not know.
+ */
+export function withPreviewAssets(html: string, assets: NudgeOptions["previewAssets"]): string {
+  if (!assets) return html;
+  const find =
+    typeof assets === "function" ? assets : (id: string) => (Object.hasOwn(assets, id) ? assets[id] : undefined);
+  return html.replace(/(["'(])cid:([^"'()\s]+)/g, (whole, open: string, id: string) => {
+    const url = find(id);
+    // Percent-encoded, the characters that could end the attribute, the url() or the tag stay inside them.
+    return url
+      ? open + url.replace(/["'()<>\s]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)
+      : whole;
+  });
 }
 
 const int = (v: unknown, fallback: number, min: number, max: number) => {
@@ -180,7 +201,13 @@ export function adminEndpoints(options: NudgeOptions) {
     /** A real person whose data fills the template; without it, the sample values. */
     userId?: string;
     /** Overrides the step's `preview` values (ignored with userId). */
-    sample?: { name?: string; data?: Record<string, unknown>; organization?: { name?: string; slug?: string } };
+    sample?: {
+      name?: string;
+      /** Other fields of the recipient (`id` and `email` stay the admin's). */
+      user?: Record<string, unknown>;
+      data?: Record<string, unknown>;
+      organization?: { name?: string; slug?: string };
+    };
     /** The locale the template receives (default: the sample's, or the `locale` option for the person). */
     locale?: string;
     /** Also answer `marked`: where each value went (preview only). */
@@ -213,14 +240,24 @@ export function adminEndpoints(options: NudgeOptions) {
     const defaults: StepPreview = step.preview ?? {};
     const admin = ctx.context.session.user as unknown as NudgeUser;
     const store = createStore(ctx.context.adapter);
-    let user: NudgeUser = { ...admin, name: sample?.name ?? defaults.name ?? admin.name };
+    const name = sample?.name ?? defaults.name;
+    // The sample fields never change who the email is for: a test still goes to the admin, its link signed for them.
+    let user: NudgeUser = {
+      ...admin,
+      ...defaults.user,
+      ...sample?.user,
+      id: admin.id,
+      email: admin.email,
+      ...(name === undefined ? {} : { name }),
+    };
     let data: Record<string, unknown> = sample?.data ?? defaults.data ?? {};
     let locale = (body.locale as string | undefined) || defaults.locale || options.locale?.(user);
     if (body.userId !== undefined) {
       const found = await store.getUser(text(body.userId, "userId"));
       if (!found) throw refuse("USER_NOT_FOUND");
       user = found;
-      data = defaults.data ?? {};
+      // Only the person's own data, none of the step's samples: an empty field shows the template's fallback.
+      data = {};
       locale = (body.locale as string | undefined) || options.locale?.(user);
       if (seq.start && seq.scope === "user") {
         const last = (await store.getActivity(user.id, seq.start.event))?.lastData;
@@ -282,8 +319,12 @@ export function adminEndpoints(options: NudgeOptions) {
           .slice(2, 8)
           .replace(/[^a-z0-9]/g, "a");
         const mark = <T>(v: T, path: string) => withMarkers(v, path, inputs, nonce) as T;
+        // Every string field of the user but its id, which no one reads in an email and may feed a hash or a lookup.
+        const markedUser = Object.fromEntries(
+          Object.entries(user).map(([k, v]) => [k, k === "id" ? v : mark(v, `user.${k}`)]),
+        ) as NudgeUser;
         const other = await render({
-          user: { ...user, name: mark(user.name, "user.name") },
+          user: markedUser,
           organization: organization && {
             ...organization,
             name: mark(organization.name, "organization.name"),
@@ -475,7 +516,14 @@ export function adminEndpoints(options: NudgeOptions) {
       { method: "POST", ...guard, metadata: { $Infer: { body: previewBody } } },
       async (ctx) => {
         const { email, marked, user, opts } = await build(ctx);
-        return { ...email, from: opts.from, to: user.email, ...(marked ? { marked } : {}) };
+        const assets = options.previewAssets;
+        return {
+          ...email,
+          ...(email.html ? { html: withPreviewAssets(email.html, assets) } : {}),
+          from: opts.from,
+          to: user.email,
+          ...(marked ? { marked: { ...marked, html: marked.html && withPreviewAssets(marked.html, assets) } } : {}),
+        };
       },
     ),
 

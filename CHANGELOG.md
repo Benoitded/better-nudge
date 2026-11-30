@@ -2,6 +2,11 @@
 
 ## 0.1.0
 
+- The playground fills the app's own user fields: `preview.user` (`{ prenom: "Camille" }`, read as `ctx.user.prenom`) gives one editable input per string, labelled by `labels`, and `sample.user` on `POST /nudge/admin/preview` and `/test-send` overrides it (`id` and `email` stay the admin's). Variables mode marks every string field of the user but its `id` (`{user.prenom}`), a real person's too.
+- A real person's preview uses only their own start-event data: without any, `data` is empty, never the step's samples shown as theirs.
+- `previewAssets` (`{ logo: url }` or `(id) => url`) points the inline `cid:` images of the admin preview at a URL; what is sent, test sends included, is unchanged.
+- The label `labelValueSeparator` joins a label and its value (`": "`, and `"\u202f: "` in French) in the stacked rows and the accessible names.
+- The Sequences ledger sizes its mode column to its longest word (a subgrid shared by every row), never wrapping; the email frame's variable names use `--nudge-mono`.
 - Performance: a run checks due rows 50 at a time on batched reads instead of several queries per row, and reads the rows that pass again in one batch right before sending them (unsubscribes, suppression, the user and whether a marketing address is still verified, the start and stop events, the organization's members). At that re-check a row stands on data and callback answers at most 49 sends and 5 s old: past 5 s the rows left are checked again, callbacks included (only a chunk's first row may exceed it, by its own callbacks); rendering and claiming come after the re-check. On 100,000 users the first live run makes 3,547 database calls instead of 9,449, and a run with nothing new due 89 instead of 747; the admin plan gains the same. `pnpm bench` and `docs/benchmarks.md` have the method and the numbers.
 - A step already sent to a person on one anchor is not sent on another when the earlier send may have left (failed for good or still `claimed`), and a retryable failure is never tried twice in one run.
 - Index `user.createdAt` yourself if a sequence starts on `signup` (the README has the statements, `CREATE INDEX CONCURRENTLY` on Postgres): the plugin never changes Better Auth's own tables.

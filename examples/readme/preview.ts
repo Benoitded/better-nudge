@@ -9,9 +9,11 @@ export const missYouStep = step("10d", {
   preview: {
     name: "Sam",
     locale: "fr",
+    // Your own user fields (Better Auth's additionalFields), read as ctx.user.prenom.
+    user: { prenom: "Camille" },
     data: { city: "Lyon", trialEnds: "2026-12-01" },
     // Optional: a field's label in the playground (default: its key in words, "Trial ends").
-    labels: { city: "City of the search" },
+    labels: { city: "City of the search", prenom: "First name" },
     organization: { name: "Rivera Lab" },
   },
 });

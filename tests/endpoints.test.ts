@@ -2,6 +2,7 @@ import { betterAuth } from "better-auth";
 import type { BetterAuthOptions } from "better-auth/types";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { last, on, sequence, step, ValidationError } from "../src/define";
+import { withPreviewAssets } from "../src/endpoints/admin";
 import { resolveRequest } from "../src/endpoints/shared";
 import { NUDGE_ERROR_CODES } from "../src/errors";
 import { nudge } from "../src/plugin";
@@ -56,6 +57,21 @@ const options: NudgeOptions = {
         }),
       ],
     }),
+    // Off: a template reading the app's own user field, with an inline logo.
+    sequence("custom", {
+      start: on("signup"),
+      mode: "off",
+      steps: [
+        step("1d", {
+          id: "hello",
+          preview: { user: { prenom: "Camille", email: "victim@example.com", id: "victim" } },
+          template: ({ user }) => ({
+            subject: `Bonjour ${String(user.prenom ?? "vous")}`,
+            html: `<img src="cid:logo" alt=""><div style="background:url('cid:bg')"></div><img src="cid:other"><p>${escapeHtml(String(user.prenom ?? ""))}</p>`,
+          }),
+        }),
+      ],
+    }),
     // Off: its template takes a value apart, as real ones do, and throws on anything but a URL.
     sequence("breaks", {
       start: on("signup"),
@@ -69,6 +85,7 @@ const options: NudgeOptions = {
       ],
     }),
   ],
+  previewAssets: { logo: "https://x.test/logo.png", bg: "https://x.test/a b.png" },
 };
 
 let ctx: Awaited<ReturnType<typeof makeAuth>>;
@@ -606,12 +623,63 @@ describe("admin routes", () => {
     expect((await bad.json()).code).toBe("TEMPLATE_FAILED");
   });
 
+  it("preview for a real person uses only their own data, never the step's samples", async () => {
+    const ref = { sequence: "playground", step: "city", userId, locale: "en" };
+    const none = await ctx.auth.api.nudgeAdminPreview({ headers: adminH, body: ref });
+    expect(none.subject).toBe("user@example.com, news in your area (en)");
+    expect(none.text).toBe("undefined new in YOUR AREA");
+    await createStore(ctx.adapter).upsertActivity(userId, "search", new Date(), { city: "Brest" });
+    const own = await ctx.auth.api.nudgeAdminPreview({ headers: adminH, body: ref });
+    expect(own.subject).toBe("user@example.com, news in Brest (en)");
+  });
+
+  it("preview fills the app's own user fields from preview.user, marks them, and keeps the admin as recipient", async () => {
+    const ref = { sequence: "custom", step: "hello" };
+    const out = await ctx.auth.api.nudgeAdminPreview({ headers: adminH, body: { ...ref, marks: true } });
+    expect(out.subject).toBe("Bonjour Camille");
+    expect(out.to).toBe("admin@example.com");
+    expect(out.marked?.subject).toEqual([{ text: "Bonjour " }, { text: "Camille", path: "user.prenom" }]);
+    const typed = await ctx.auth.api.nudgeAdminPreview({
+      headers: adminH,
+      body: { ...ref, sample: { user: { prenom: "Léa" } } },
+    });
+    expect(typed.subject).toBe("Bonjour Léa");
+    expect((await post("/nudge/admin/preview", adminH, { ...ref, sample: { user: "x" } })).status).toBe(400);
+    sent.length = 0;
+    await ctx.auth.api.nudgeAdminTestSend({ headers: adminH, body: { ...ref, sample: { user: { email: "x@y.z" } } } });
+    expect(sent[0].to).toBe("admin@example.com");
+    // A real person's string fields are marked too.
+    const real = await ctx.auth.api.nudgeAdminPreview({
+      headers: adminH,
+      body: { sequence: "welcome", step: "1d", userId, marks: true },
+    });
+    expect(real.marked?.subject?.[1]).toEqual({ text: "user@example.com", path: "user.email" });
+  });
+
+  it("previewAssets points inline cid: images at their URL in the preview only, never in a send", async () => {
+    const ref = { sequence: "custom", step: "hello" };
+    const out = await ctx.auth.api.nudgeAdminPreview({ headers: adminH, body: { ...ref, marks: true } });
+    expect(out.html).toContain('<img src="https://x.test/logo.png" alt="">');
+    expect(out.html).toContain("url('https://x.test/a%20b.png')");
+    // An id it does not know stays as the template wrote it.
+    expect(out.html).toContain('<img src="cid:other">');
+    expect(out.marked?.html).toContain('<img src="https://x.test/logo.png" alt="">');
+    sent.length = 0;
+    await ctx.auth.api.nudgeAdminTestSend({ headers: adminH, body: ref });
+    expect(sent[0].html).toContain('<img src="cid:logo" alt="">');
+    expect(withPreviewAssets('<img src="cid:a">', (id) => (id === "a" ? 'https://x.test/"q"' : undefined))).toBe(
+      '<img src="https://x.test/%22q%22">',
+    );
+    expect(withPreviewAssets('<img src="cid:toString">', { a: "https://x.test" })).toBe('<img src="cid:toString">');
+  });
+
   it("preview with userId reads that user; unknown sequence, step or user is 404", async () => {
     const out = await ctx.auth.api.nudgeAdminPreview({
       headers: adminH,
       body: { sequence: "welcome", step: "1d", userId },
     });
-    expect(out.subject).toBe("Hi user@example.com pro");
+    // The person has no signup data: the step's sample "pro" is never shown as theirs.
+    expect(out.subject).toBe("Hi user@example.com undefined");
     for (const body of [
       { sequence: "nope", step: "1d" },
       { sequence: "welcome", step: "9d" },
@@ -635,7 +703,7 @@ describe("admin routes", () => {
   it("test-send for a real user still signs the unsubscribe link for the admin", async () => {
     sent.length = 0;
     await ctx.auth.api.nudgeAdminTestSend({ headers: adminH, body: { sequence: "welcome", step: "1d", userId } });
-    expect(sent[0].subject).toBe("[test] Hi user@example.com pro");
+    expect(sent[0].subject).toBe("[test] Hi user@example.com undefined");
     const link = (sent[0].text as string).replace("bye ", "");
     const token = new URL(link).searchParams.get("t") as string;
     expect(await verifyUnsubscribe(secret, token)).toEqual({ userId: adminId, scope: "welcome" });

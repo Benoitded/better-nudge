@@ -58,8 +58,9 @@ const sequences = [
         category: "marketing" as const,
         preview: {
           name: "Sam",
+          user: { prenom: "Camille", plan: 2 },
           data: { city: "Lyon", count: 3, trialEnds: "Friday" },
-          labels: { city: "City of the search" },
+          labels: { city: "City of the search", prenom: "Prénom" },
         },
         counts: { sent30d: 30, dryRun30d: 0, failed30d: 2 },
       },
@@ -303,12 +304,19 @@ describe("NudgeAdmin", () => {
       sequence: "welcome",
       step: "5d",
       marks: true,
-      sample: { data: { city: "Lyon", count: 3, trialEnds: "Friday" }, name: "Sam" },
+      sample: {
+        data: { city: "Lyon", count: 3, trialEnds: "Friday" },
+        name: "Sam",
+        user: { prenom: "Camille", plan: 2 },
+      },
     });
     // Only the string fields the step declares are offered, by their label or their key in words.
     expect((screen.getByLabelText("City of the search") as HTMLInputElement).value).toBe("Lyon");
     expect((screen.getByLabelText("Trial ends") as HTMLInputElement).value).toBe("Friday");
     expect(screen.queryByLabelText("Count")).toBeNull();
+    // The app's own user fields too, strings only.
+    expect((screen.getByLabelText("Prénom") as HTMLInputElement).value).toBe("Camille");
+    expect(screen.queryByLabelText("Plan")).toBeNull();
     expect(screen.getByText("5 days after signup")).toBeTruthy();
     expect(screen.getByText("Marketing, with an unsubscribe link")).toBeTruthy();
     expect(screen.getByText(/To me@acme\.test/)).toBeTruthy();
@@ -317,6 +325,7 @@ describe("NudgeAdmin", () => {
     await vi.waitFor(() => expect(testButton().disabled).toBe(false));
     fireEvent.change(screen.getByLabelText("City of the search"), { target: { value: "Nantes" } });
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Prénom"), { target: { value: "Léa" } });
     fireEvent.change(screen.getByLabelText("Language"), { target: { value: "fr" } });
     // Until the typing settles and renders, a test would not be what the screen shows.
     expect(testButton().disabled).toBe(true);
@@ -326,7 +335,7 @@ describe("NudgeAdmin", () => {
         step: "5d",
         marks: true,
         locale: "fr",
-        sample: { data: { city: "Nantes", count: 3, trialEnds: "Friday" }, name: "" },
+        sample: { data: { city: "Nantes", count: 3, trialEnds: "Friday" }, name: "", user: { prenom: "Léa", plan: 2 } },
       }),
     );
     await vi.waitFor(() => expect(testButton().disabled).toBe(false));
@@ -336,7 +345,7 @@ describe("NudgeAdmin", () => {
       sequence: "welcome",
       step: "5d",
       locale: "fr",
-      sample: { data: { city: "Nantes", count: 3, trialEnds: "Friday" }, name: "" },
+      sample: { data: { city: "Nantes", count: 3, trialEnds: "Friday" }, name: "", user: { prenom: "Léa", plan: 2 } },
     });
 
     // Another email renders at once with its own values, and the URL follows.
@@ -409,6 +418,10 @@ describe("NudgeAdmin", () => {
     );
     expect(frameHtml("<p>x</p>", "<p>y</p>", "values", null)).toBe("<p>y</p>");
     expect(frameHtml("<p>x</p>", "<p>y</p>", "values")).toContain(DEFAULT_PALETTE.mark);
+    // Variable names take the admin's --nudge-mono.
+    expect(frameHtml("<p>x</p>", "<p>y</p>", "variables", { ...dark, mono: '"Berkeley Mono", monospace' })).toContain(
+      'font-family:"Berkeley Mono", monospace;',
+    );
   });
 
   it("the frame's highlight reads the admin's CSS variables, and none under unstyled", async () => {
@@ -421,8 +434,11 @@ describe("NudgeAdmin", () => {
     const root = container.querySelector(".nudge-emails") as HTMLElement;
     root.style.setProperty("--nudge-mark", "#4d4012");
     root.style.setProperty("--nudge-fg", "#ededed");
+    root.style.setProperty("--nudge-mono", '"Geist Mono", monospace');
     fireEvent.click(screen.getByRole("button", { name: "Desktop" }));
     await vi.waitFor(() => expect(frame()).toContain("background:#4d4012;color:#ededed"));
+    fireEvent.click(screen.getByRole("button", { name: "Variables" }));
+    await vi.waitFor(() => expect(frame()).toContain('font-family:"Geist Mono", monospace;'));
     cleanup();
     render(<NudgeEmails client={fakeClient({ preview })} now={NOW} unstyled />);
     await screen.findByTitle("Email preview");
@@ -934,6 +950,13 @@ describe("locale", () => {
     render(<NudgeAdmin client={client} now={NOW} defaultTab="plan" locale="fr" />);
     expect(await screen.findByText("il y a 3 heures")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Personnes" })).toBeTruthy();
+  });
+
+  it("a label and its value are joined by labelValueSeparator: a narrow no-break space before the colon in French", async () => {
+    render(<NudgeAdmin client={fakeClient()} now={NOW} locale="fr" />);
+    const welcome = await ledgerRow("Welcome series");
+    const sent = within(welcome).getByText("Envoyés", { exact: false, normalizer: (t) => t });
+    expect(sent.parentElement?.textContent).toBe("Envoyés\u202f: 40");
   });
 
   it("under a minute reads just now, in either language", () => {

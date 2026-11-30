@@ -24,3 +24,8 @@ export const unverified = {
 export const ownPage = {
   unsubscribe: { redirectTo: "/unsubscribe", locale: "fr" },
 } satisfies Partial<NudgeOptions>;
+
+// The inline images of templates (<img src="cid:logo">) in the admin preview; never applied to a send.
+export const previewImages = {
+  previewAssets: { logo: "https://example.com/logo.png" },
+} satisfies Partial<NudgeOptions>;

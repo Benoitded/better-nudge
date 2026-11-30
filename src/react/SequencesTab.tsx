@@ -138,7 +138,7 @@ function Spark({ daily, live, l, locale }: { daily: DayInfo[]; live: boolean; l:
     <div
       className={cx(`nudge-spark${live ? "" : " nudge-spark--muted"}`)}
       role="img"
-      aria-label={`${l.last30Days}: ${summary}`}
+      aria-label={`${l.last30Days}${l.labelValueSeparator}${summary}`}
       onMouseLeave={() => setHover(null)}
     >
       {days.map((day, i) => (
@@ -233,7 +233,7 @@ function ModeMenu({
         </svg>
       </button>
       {open && (
-        <fieldset className={cx("nudge-menu")} aria-label={`${l.mode}: ${seq.label ?? seq.id}`}>
+        <fieldset className={cx("nudge-menu")} aria-label={`${l.mode}${l.labelValueSeparator}${seq.label ?? seq.id}`}>
           {MODES.map((m) => (
             <button
               key={m}
@@ -454,17 +454,26 @@ export function SequencesTab({ client, l, locale, openEmail }: TabProps) {
                         </button>
                         {s.daily ? <Spark daily={s.daily} live={s.mode === "live"} l={l} locale={locale} /> : <span />}
                         <span className={cx("nudge-num nudge-ledger-sent")}>
-                          <span className={cx("nudge-sr")}>{l.sent}: </span>
+                          <span className={cx("nudge-sr")}>
+                            {l.sent}
+                            {l.labelValueSeparator}
+                          </span>
                           {s.mode === "dry_run" && !s.counts.sent30d
                             ? fill(l.countDryRun, { n: s.counts.dryRun30d ?? 0 }, locale)
                             : s.counts.sent30d}
                         </span>
                         <span className={cx("nudge-num nudge-muted")} title={l.stoppedNowHelp}>
-                          <span className={cx("nudge-sr")}>{l.stoppedNow}: </span>
+                          <span className={cx("nudge-sr")}>
+                            {l.stoppedNow}
+                            {l.labelValueSeparator}
+                          </span>
                           {stoppedNow ?? "–"}
                         </span>
                         <span className={cx(`nudge-num ${failed ? "nudge-bad" : "nudge-faint"}`)}>
-                          <span className={cx("nudge-sr")}>{l.failed}: </span>
+                          <span className={cx("nudge-sr")}>
+                            {l.failed}
+                            {l.labelValueSeparator}
+                          </span>
                           {failed}
                         </span>
                         <ModeMenu

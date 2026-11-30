@@ -22,22 +22,31 @@ const DEBOUNCE_MS = 300;
 const MARK = /(<span data-nudge-var="([^"]*)">)[^<]*(<\/span>)/g;
 
 /**
- * The colours of the marks inside the email frame, read from the admin's CSS variables (`--nudge-mark`, `--nudge-fg`,
- * `--nudge-var-fg`, `--nudge-var-bg`). Each mark sets its text colour with its background, so it reads in a dark
- * scheme too, whatever the email's own colours.
+ * The look of the marks inside the email frame, read from the admin's CSS variables (`--nudge-mark`, `--nudge-fg`,
+ * `--nudge-var-fg`, `--nudge-var-bg`, `--nudge-mono`). Each mark sets its text colour with its background, so it reads
+ * in a dark scheme too, whatever the email's own colours.
  */
 export interface MarkPalette {
   mark: string;
   fg: string;
   varFg: string;
   varBg: string;
+  /** The font of the variable names (optional: the system monospace). */
+  mono?: string;
 }
+const MONO = "ui-monospace,SFMono-Regular,Menlo,monospace";
 /** The light defaults of styles.css, for a page that did not import it. */
-export const DEFAULT_PALETTE: MarkPalette = { mark: "#fff4c2", fg: "#0a0a0a", varFg: "#6d28d9", varBg: "#f3efff" };
+export const DEFAULT_PALETTE: MarkPalette = {
+  mark: "#fff4c2",
+  fg: "#0a0a0a",
+  varFg: "#6d28d9",
+  varBg: "#f3efff",
+  mono: MONO,
+};
 const markCss = (view: View, p: MarkPalette) =>
   view === "values"
     ? `[data-nudge-var]{background:${p.mark};color:${p.fg};border-radius:3px;box-shadow:0 0 0 2px ${p.mark}}`
-    : `[data-nudge-var]{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.86em;font-weight:500;color:${p.varFg};background:${p.varBg};border-radius:4px;padding:1px 4px}`;
+    : `[data-nudge-var]{font-family:${p.mono || MONO};font-size:.86em;font-weight:500;color:${p.varFg};background:${p.varBg};border-radius:4px;padding:1px 4px}`;
 
 /**
  * Reads the mark colours from an element's CSS variables, falling back to the defaults for any that is unset.
@@ -46,13 +55,18 @@ const markCss = (view: View, p: MarkPalette) =>
  */
 const readPalette = (el: Element): MarkPalette => {
   const style = getComputedStyle(el);
-  // A value goes into a <style>: never let it close the element.
-  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim().replace(/[<>]/g, "") || fallback;
+  // A value goes into a <style>: never let it close the element or the rule.
+  const read = (name: string, fallback: string) =>
+    style
+      .getPropertyValue(name)
+      .trim()
+      .replace(/[<>{};]/g, "") || fallback;
   return {
     mark: read("--nudge-mark", DEFAULT_PALETTE.mark),
     fg: read("--nudge-fg", DEFAULT_PALETTE.fg),
     varFg: read("--nudge-var-fg", DEFAULT_PALETTE.varFg),
     varBg: read("--nudge-var-bg", DEFAULT_PALETTE.varBg),
+    mono: read("--nudge-mono", MONO),
   };
 };
 
@@ -79,12 +93,14 @@ type View = "values" | "variables";
 /** What the admin typed: `name` undefined until edited (the server then uses the step's, or the admin's own). */
 interface SampleState {
   name: string | undefined;
+  user: Record<string, unknown>;
   data: Record<string, unknown>;
   organization: { name?: string; slug?: string };
 }
 
 const sampleOf = (entry: NudgeEmailEntry): SampleState => ({
   name: entry.step.preview?.name,
+  user: { ...entry.step.preview?.user },
   data: { ...entry.step.preview?.data },
   organization: { ...entry.step.preview?.organization },
 });
@@ -272,6 +288,7 @@ function Playground({
     ref.sample = {
       data: used.sample.data,
       ...(used.sample.name === undefined ? {} : { name: used.sample.name }),
+      ...(Object.keys(used.sample.user).length ? { user: used.sample.user } : {}),
       ...(entry.sequence.scope === "organization" && Object.keys(org).length ? { organization: org } : {}),
     };
   }
@@ -301,6 +318,10 @@ function Playground({
 
   const rules = sequenceRules(entry.sequence, l, sendToUnverified);
   const strings = Object.entries(sample.data).filter(([, v]) => typeof v === "string") as [string, string][];
+  // The name has its own field; id and email stay the admin's.
+  const userStrings = Object.entries(sample.user).filter(
+    ([k, v]) => typeof v === "string" && !["name", "id", "email"].includes(k),
+  ) as [string, string][];
   const data = preview.data;
   const from = data?.from ?? "";
   const fromName = from.match(/^(.*?)\s*<(.+)>$/);
@@ -379,6 +400,16 @@ function Playground({
                   onChange={(e) => edit({ name: e.target.value })}
                 />
               </label>
+              {userStrings.map(([k, v]) => (
+                <label key={`user.${k}`} className={cx("nudge-field")}>
+                  <span className={cx("nudge-field-label")}>{fieldLabel(k, entry.step.preview?.labels)}</span>
+                  <input
+                    className={cx("nudge-input")}
+                    value={v}
+                    onChange={(e) => edit({ user: { ...sample.user, [k]: e.target.value } })}
+                  />
+                </label>
+              ))}
               {strings.map(([k, v]) => (
                 <label key={k} className={cx("nudge-field")}>
                   <span className={cx("nudge-field-label")}>{fieldLabel(k, entry.step.preview?.labels)}</span>

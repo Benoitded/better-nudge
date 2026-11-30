@@ -133,6 +133,8 @@ export interface StepRef {
   sample?: {
     /** "" shows the template's fallback; leave it out for the step's own. */
     name?: string;
+    /** Other fields of the recipient (`id` and `email` stay the admin's). */
+    user?: Record<string, unknown>;
     data?: Record<string, unknown>;
     organization?: { name?: string; slug?: string };
   };
@@ -248,7 +250,7 @@ export function OrganizationLine({
   const cx = useCx();
   if (!id) return null;
   return (
-    <span className={cx("nudge-org")} title={`${l.organization}: ${id}`}>
+    <span className={cx("nudge-org")} title={`${l.organization}${l.labelValueSeparator}${id}`}>
       {name ?? l.organizationGone}
     </span>
   );
