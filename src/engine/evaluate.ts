@@ -1,6 +1,6 @@
 import { parseDuration } from "../duration";
 import { withTimeout } from "../render";
-import { MAX_ATTEMPTS, type Owner, type SendRow, type Store } from "../store";
+import { type Activity, activityKey, MAX_ATTEMPTS, type Owner, type SendRow, type Store } from "../store";
 import type {
   Candidate,
   Mode,
@@ -231,11 +231,108 @@ function hourIn(at: Date, timeZone: string | undefined, fallback: string): numbe
 const taken = (row: SendRow | undefined) =>
   row !== undefined && !(row.status === "failed" && row.retryable && row.attempts < MAX_ATTEMPTS);
 
-/** What one page of candidates reads in batch before the per-candidate checks. */
+/**
+ * Rows checked on one batched read. Past CHUNK_MS since that read (measured with the monotonic `performance.now()`),
+ * the checks stop and, before a row is sent, the rows left are checked again on a new read.
+ */
+const CHUNK = 50;
+const CHUNK_MS = 5000;
+
+/** What a chunk of rows reads in batch before its checks. */
 interface Batch {
-  sends: Map<string, SendRow>;
   users: Map<string, NudgeUser>;
   scopes: Map<string, Set<string>>;
+  /** This sequence's sends to these users created after the oldest anchor of the chunk that may have left (see `sendsSince`). */
+  since: Map<string, SendRow[]>;
+  /** The activity rows the stop conditions read, by activity key. */
+  activity: Map<string, Activity>;
+  /** Marketing emails sent to each user in the last 24h, plus the ones this chunk lets through (live). */
+  budget: Map<string, number>;
+  /** `step:organization:user` of the rows this chunk lets through: their send is created after their anchor. */
+  passed: Set<string>;
+}
+
+/** What the rows that pass their checks read again right before they are sent. */
+interface Fresh {
+  users: Map<string, NudgeUser>;
+  scopes: Map<string, Set<string>>;
+  /** The start activity of an activity sequence and the stop conditions' activity, by activity key. */
+  activity: Map<string, Activity>;
+  organizations: Map<string, NudgeOrganization>;
+  members: Map<string, NudgeMember[]>;
+}
+
+type Checkable = Candidate & { organization?: NudgeOrganization };
+
+/** The activity key of a candidate's event: whose activity, as `ownerOf` says. */
+const keyOf = (c: Candidate, event: string) => activityKey(ownerOf(c), event);
+
+/** The start event of a sequence when it is read from nudgeActivity (not signup, not organization.created). */
+const activityStart = (seq: SequenceDef) => {
+  const start = seq.start;
+  return start && start.event !== "signup" && start.event !== "organization.created" ? start : undefined;
+};
+
+/** The events of a sequence's declarative stop conditions (`on("paid")`), read from nudgeActivity. */
+const stopEvents = (seq: SequenceDef) => seq.stopWhen.flatMap((w) => (typeof w === "function" ? [] : [w.event]));
+
+/**
+ * Reads in batch what the checks of a chunk of rows need: users, unsubscribes, this sequence's recent sends to them,
+ * the stop conditions' activity and the daily budget.
+ * @param store - The store.
+ * @param seq - The sequence.
+ * @param mode - The mode the sends run in.
+ * @param rows - The candidates and their due step.
+ * @param now - The run time.
+ * @returns The batch.
+ */
+async function readBatch(
+  store: Store,
+  seq: SequenceDef,
+  mode: "live" | "dry_run",
+  rows: Array<{ candidate: Candidate; stepIndex: number }>,
+  now: Date,
+): Promise<Batch> {
+  const ids = rows.map((r) => r.candidate.userId);
+  const oldest = new Date(Math.min(...rows.map((r) => r.candidate.anchor.getTime())));
+  const events = stopEvents(seq);
+  const keys = rows.flatMap((r) => events.map((e) => keyOf(r.candidate, e)));
+  const marketing = rows.some((r) => seq.steps[r.stepIndex].category === "marketing");
+  const [users, scopes, sends, activity, budget] = await Promise.all([
+    store.getUsers(ids),
+    store.unsubscribedScopes(ids),
+    store.sendsSince(seq.id, mode, ids, oldest),
+    keys.length ? store.findActivities(keys) : new Map<string, Activity>(),
+    marketing ? store.countMarketingSentSince(ids, new Date(now.getTime() - DAY_MS)) : new Map<string, number>(),
+  ]);
+  const since = new Map<string, SendRow[]>();
+  for (const s of sends) since.set(s.userId, [...(since.get(s.userId) ?? []), s]);
+  return { users, scopes, since, activity, budget, passed: new Set() };
+}
+
+/**
+ * Reads again, in one batch, what may have changed since the checks of these rows: unsubscribes, users, the start
+ * and stop conditions' activity and, in an organization sequence, the organizations and their members.
+ * @param store - The store.
+ * @param seq - The sequence.
+ * @param rows - The candidates that passed their checks and are not sent yet.
+ * @returns The fresh reads.
+ */
+async function readFresh(store: Store, seq: SequenceDef, rows: Candidate[]): Promise<Fresh> {
+  const ids = rows.map((c) => c.userId);
+  const start = activityStart(seq);
+  const events = [...(start ? [start.event] : []), ...stopEvents(seq)];
+  const orgIds = rows.flatMap((c) => (c.organizationId === undefined ? [] : [c.organizationId]));
+  const [scopes, users, activity, organizations, members] = await Promise.all([
+    store.unsubscribedScopes(ids),
+    store.getUsers(ids),
+    events.length
+      ? store.findActivities(rows.flatMap((c) => events.map((e) => keyOf(c, e))))
+      : new Map<string, Activity>(),
+    orgIds.length ? store.getOrganizations(orgIds) : new Map<string, NudgeOrganization>(),
+    orgIds.length ? store.listMembers(orgIds) : new Map<string, NudgeMember[]>(),
+  ]);
+  return { users, scopes, activity, organizations, members };
 }
 
 /** Project code (a stop function, stillEligible, canReceive, timeZone) threw or timed out: the candidate is skipped "error". */
@@ -259,34 +356,37 @@ async function userCode<T>(f: () => T | Promise<T>, ms: number): Promise<T> {
 type Checked = { skip: SkipReason | null; user: NudgeUser | null };
 
 /**
- * The checks of design section 7.5, cheapest first; the first that fails names the skip. The send row, the user and
- * the unsubscribes come from the page's batch; an activity anchor is read again last, right before the send.
- * @param store - The store.
+ * The checks of design section 7.5, cheapest first; the first that fails names the skip. Everything comes from the
+ * chunk's batch; a row that passes is counted in the batch (its budget, its send) for the rows after it, and is then
+ * re-checked by `recheck` right before it is sent.
  * @param opts - The resolved options (dailyBudget, callbackTimeoutMs, canReceive, sendWindow).
  * @param seq - The sequence.
  * @param c - The candidate.
  * @param stepIndex - The due step.
- * @param key - The send key of this step.
  * @param mode - The mode the send runs in.
  * @param now - The run time.
- * @param batch - The page's batched reads.
+ * @param batch - The chunk's batched reads.
  * @returns The skip reason (null when the step may be sent) and the user, null for already_sent.
  */
 async function check(
-  store: Store,
   opts: Resolved,
   seq: SequenceDef,
-  c: Candidate & { organization?: NudgeOrganization },
+  c: Checkable,
   stepIndex: number,
-  key: string,
   mode: "live" | "dry_run",
   now: Date,
   batch: Batch,
 ): Promise<Checked> {
   const step = seq.steps[stepIndex];
-  if (taken(batch.sends.get(key))) return { skip: "already_sent", user: null };
-  if (await store.hasSendSince(seq.id, step.id, c.userId, mode, c.anchor, c.organizationId))
-    return { skip: "already_sent", user: null };
+  // Catches an anchor that candidates() derives from now, which changes the key on every run.
+  const sentKey = `${step.id}:${c.organizationId ?? ""}:${c.userId}`;
+  const sentSince = (batch.since.get(c.userId) ?? []).some(
+    (s) =>
+      s.step === step.id &&
+      (c.organizationId === undefined || s.organizationId === c.organizationId) &&
+      new Date(s.createdAt).getTime() > c.anchor.getTime(),
+  );
+  if (sentSince || batch.passed.has(sentKey)) return { skip: "already_sent", user: null };
   const user = batch.users.get(c.userId) ?? null;
   const skip = (reason: SkipReason): Checked => ({ skip: reason, user });
   const scopes = batch.scopes.get(c.userId);
@@ -301,15 +401,12 @@ async function check(
     if (typeof w === "function") {
       if (user && (await userCode(() => w({ ...c, user }), opts.callbackTimeoutMs))) return skip("stopped");
     } else {
-      const activity = await store.getActivity(ownerOf(c), w.event);
+      const activity = batch.activity.get(keyOf(c, w.event));
       if (activity && activity.lastAt > c.anchor) return skip("stopped");
     }
   }
-  if (
-    marketing &&
-    (await store.countMarketingSentSince(c.userId, new Date(now.getTime() - DAY_MS))) >= opts.dailyBudget
-  )
-    return skip("budget");
+  const budget = batch.budget.get(c.userId) ?? 0;
+  if (marketing && budget >= opts.dailyBudget) return skip("budget");
   const { canReceive, sendWindow } = opts;
   const context = { sequence: seq.id, category: step.category };
   if (user && canReceive && !(await userCode(() => canReceive(user, context), opts.callbackTimeoutMs)))
@@ -323,29 +420,59 @@ async function check(
     // Nothing is claimed outside the window: the next run inside it sends, while the step is still in grace.
     if (!inSendWindow(sendWindow, hourIn(now, zone, sendWindow.defaultTimeZone ?? "UTC"))) return skip("outside_hours");
   }
-  const start = seq.start;
-  if (start && start.event !== "signup" && start.event !== "organization.created") {
-    // The scan may be minutes old: the person may have come back since, which moves the anchor.
-    const activity = await store.getActivity(ownerOf(c), start.event);
+  // Counted as if sent, for the rows after it in this chunk: when it is not sent after all, a later row of the same
+  // person is held back until the next run, never sent twice or over budget.
+  batch.passed.add(sentKey);
+  if (marketing && mode === "live") batch.budget.set(c.userId, budget + 1);
+  return { skip: null, user };
+}
+
+/**
+ * The last checks of a row that passed `check`, on data read again after it: the start activity (the person may have
+ * come back, which moves the anchor), the stop conditions' activity, unsubscribes, suppression, the user (its address
+ * still verified for a marketing step), and the organization and its members.
+ * @param opts - The resolved options (callbackTimeoutMs, sendToUnverified).
+ * @param seq - The sequence.
+ * @param c - The candidate.
+ * @param step - The due step.
+ * @param fresh - The reads made after the checks.
+ * @returns The skip reason (null when the step may be sent) and the fresh user.
+ */
+async function recheck(
+  opts: Resolved,
+  seq: SequenceDef,
+  c: Checkable,
+  step: SequenceDef["steps"][number],
+  fresh: Fresh,
+): Promise<Checked> {
+  const latest = fresh.users.get(c.userId) ?? null;
+  const start = activityStart(seq);
+  if (start) {
+    const activity = fresh.activity.get(keyOf(c, start.event));
     const current = start.kind === "first" ? activity?.firstAt : activity?.lastAt;
-    if (!current || seconds(current) !== seconds(c.anchor)) return skip("stopped");
+    if (!current || seconds(current) !== seconds(c.anchor)) return { skip: "stopped", user: latest };
   }
-  // The batch was read at the start of the page, maybe minutes ago: an unsubscribe, a suppression or a ban since
-  // then must still stop this send.
-  const [latest, fresh] = await Promise.all([store.unsubscribedScopes([c.userId]), store.getUser(c.userId)]);
-  const recent = latest.get(c.userId);
-  if (recent?.has("suppressed")) return skip("suppressed");
-  if (marketing && (recent?.has("all") || recent?.has(seq.id))) return skip("unsubscribed");
-  if (!fresh || fresh.banned || !fresh.email) return { skip: "no_recipient", user: fresh };
+  for (const event of stopEvents(seq)) {
+    const activity = fresh.activity.get(keyOf(c, event));
+    if (activity && activity.lastAt > c.anchor) return { skip: "stopped", user: latest };
+  }
+  const recent = fresh.scopes.get(c.userId);
+  if (recent?.has("suppressed")) return { skip: "suppressed", user: latest };
+  const marketing = step.category === "marketing";
+  if (marketing && (recent?.has("all") || recent?.has(seq.id))) return { skip: "unsubscribed", user: latest };
+  if (marketing && latest && !opts.sendToUnverified && !latest.emailVerified)
+    return { skip: "unverified", user: latest };
+  if (!latest || latest.banned || !latest.email) return { skip: "no_recipient", user: latest };
   if (c.organizationId !== undefined) {
-    // The organization may have been deleted, or the recipient may have left it or changed role, since the batch.
-    const id = c.organizationId;
-    const [orgs, members] = await Promise.all([store.getOrganizations([id]), store.listMembers([id])]);
-    const current = orgs.get(id);
-    if (!current || !(await recipientsOf(seq, current, members.get(id) ?? [], opts)).includes(c.userId))
-      return { skip: "no_recipient", user: fresh };
+    // The organization may have been deleted, or the recipient may have left it or changed role, since the checks.
+    const current = fresh.organizations.get(c.organizationId);
+    if (
+      !current ||
+      !(await recipientsOf(seq, current, fresh.members.get(c.organizationId) ?? [], opts)).includes(c.userId)
+    )
+      return { skip: "no_recipient", user: latest };
   }
-  return { skip: null, user: fresh };
+  return { skip: null, user: latest };
 }
 
 /**
@@ -411,9 +538,14 @@ async function expand(store: Store, opts: Resolved, seq: SequenceDef, page: Scan
  * Evaluates one sequence at `now` without writing anything: each candidate with a due step, and why it would be skipped.
  * A sequence in mode "off" yields nothing. An anchor in the future or within 1s of now is skipped "unstable_anchor"
  * (its key would change every run), and a candidates() row with a bad userId or anchor is skipped "error", each with
- * one console.warn per call. A stop function, stillEligible, canReceive or timeZone that throws or times out skips that
- * candidate "error", with one console.error per call. Candidates come in pages of 500: each page reads its send rows,
- * users and unsubscribes in batch, then runs the remaining checks one candidate at a time, as each row is taken.
+ * one console.warn per call. A stop function, stillEligible, canReceive, timeZone or recipients function that throws or
+ * times out skips that candidate "error", with one console.error per call. Candidates come in pages of 500; each page
+ * reads its send rows in one batch, then its rows are checked in chunks of 50 (fewer once 5s have passed), each chunk
+ * on one batched read. The rows of a chunk that pass are read again in one batch right after its checks, then yielded
+ * one at a time, as each row is taken. Once 5s have passed since the chunk's read, the rows not yielded yet are checked
+ * again (callbacks included) on a new read: at its re-check, each row stands on data and callbacks at most 5s old and
+ * at most 49 sends old, except the first row of a chunk, whose own checks may take longer. A key yielded to be sent is
+ * not checked again in the same call: a candidates() row that comes back later is "already_sent".
  * @param store - The store.
  * @param opts - The resolved options.
  * @param seq - The sequence.
@@ -424,9 +556,24 @@ export async function* evaluate(store: Store, opts: Resolved, seq: SequenceDef, 
   const mode = (await store.getModes())[seq.id] ?? seq.mode;
   if (mode === "off") return;
   const said = new Set<string>();
+  // The keys this call yielded to be sent: a retryable failure is retried by the next run, never twice in one.
+  const attempted = new Set<string>();
   const once = (kind: "warn" | "error", text: string, tag = text) => {
     if (!said.has(tag)) console[kind](`[better-nudge] sequence ${seq.id}: ${text}`);
     said.add(tag);
+  };
+  const guarded = async (userId: string, f: () => Promise<Checked>): Promise<Checked> => {
+    try {
+      return await f();
+    } catch (err) {
+      if (!(err instanceof UserCodeError)) throw err;
+      once(
+        "error",
+        `a stop condition, stillEligible, canReceive, timeZone or recipients threw for user ${userId}: ${err.message}`,
+        "user-code",
+      );
+      return { skip: "error", user: null };
+    }
   };
   for await (const scanned of candidatesOf(store, opts, seq, scanWindow(seq.steps, opts.graceMs, now), now)) {
     // Only the candidates with a due step need their recipients: the organizations of the others are never read.
@@ -448,59 +595,95 @@ export async function* evaluate(store: Store, opts: Resolved, seq: SequenceDef, 
       const pre: SkipReason | undefined = noRecipient ? "no_recipient" : recipientError ? "error" : undefined;
       return [{ candidate, organization: organization ?? null, due, key, invalid, unstable, pre, recipientError }];
     });
-    const checked = rows.filter((r) => !r.invalid && !r.unstable && !r.pre);
-    const sends = await store.findSends(checked.map((r) => r.key));
-    // Users and unsubscribes are read only for the rows the send keys leave due.
-    const ids = checked.filter((r) => !taken(sends.get(r.key))).map((r) => r.candidate.userId);
-    const [users, scopes] = await Promise.all([store.getUsers(ids), store.unsubscribedScopes(ids)]);
-    const batch: Batch = { sends, users, scopes };
-    for (const { candidate, organization, due, key, invalid, unstable, pre, recipientError } of rows) {
-      let result: Checked;
-      if (recipientError) {
-        once("error", `recipients threw for organization ${candidate.organizationId}: ${recipientError}`, "recipients");
-        result = { skip: "error", user: null };
-      } else if (pre) {
-        result = { skip: pre, user: null };
-      } else if (invalid) {
-        once("warn", "candidates() returned an invalid row (userId must be a string, anchor a valid date)");
-        result = { skip: "error", user: null };
-      } else if (unstable) {
-        once("warn", "candidates() returned an anchor in the future or within 1s of now; anchors must be stable");
-        result = { skip: "unstable_anchor", user: null };
-      } else {
-        try {
-          result = await check(
-            store,
-            opts,
-            seq,
-            organization ? { ...candidate, organization } : candidate,
-            due.index,
-            key,
-            mode,
-            now,
-            batch,
-          );
-        } catch (err) {
-          if (!(err instanceof UserCodeError)) throw err;
-          once(
-            "error",
-            `a stop condition, stillEligible, canReceive, timeZone or recipients threw for user ${candidate.userId}: ${err.message}`,
-            "user-code",
-          );
-          result = { skip: "error", user: null };
-        }
+    type Row = (typeof rows)[number];
+    const sends = await store.findSends(rows.filter((r) => !r.invalid && !r.unstable && !r.pre).map((r) => r.key));
+    // The rows that go through the checks: the others are settled without them.
+    const ready = (r: Row) => !r.invalid && !r.unstable && !r.pre && !taken(sends.get(r.key)) && !attempted.has(r.key);
+    const withOrganization = (r: Row): Checkable =>
+      r.organization ? { ...r.candidate, organization: r.organization } : r.candidate;
+    const settle = async (r: Row, batch: Batch | null): Promise<Checked> => {
+      if (r.recipientError) {
+        once(
+          "error",
+          `recipients threw for organization ${r.candidate.organizationId}: ${r.recipientError}`,
+          "recipients",
+        );
+        return { skip: "error", user: null };
       }
-      yield {
-        seq,
-        candidate,
-        user: result.user,
-        organization,
-        stepIndex: due.index,
-        dueAt: due.dueAt,
-        key,
-        mode,
-        skip: result.skip,
-      };
+      if (r.pre) return { skip: r.pre, user: null };
+      if (r.invalid) {
+        once("warn", "candidates() returned an invalid row (userId must be a string, anchor a valid date)");
+        return { skip: "error", user: null };
+      }
+      if (r.unstable) {
+        once("warn", "candidates() returned an anchor in the future or within 1s of now; anchors must be stable");
+        return { skip: "unstable_anchor", user: null };
+      }
+      if (!ready(r)) return { skip: "already_sent", user: null };
+      return guarded(r.candidate.userId, () =>
+        check(opts, seq, withOrganization(r), r.due.index, mode, now, batch as Batch),
+      );
+    };
+    for (let i = 0; i < rows.length; ) {
+      // The checks of the next CHUNK rows that need them, on one batched read.
+      const next = rows.slice(i).filter(ready).slice(0, CHUNK);
+      const readAt = performance.now();
+      const batch = next.length
+        ? await readBatch(
+            store,
+            seq,
+            mode,
+            next.map((r) => ({ candidate: r.candidate, stepIndex: r.due.index })),
+            now,
+          )
+        : null;
+      const done: Array<{ index: number; row: Row; result: Checked }> = [];
+      let checked = 0;
+      let first = -1;
+      for (; i < rows.length; i++) {
+        const row = rows[i];
+        if (ready(row)) {
+          // Past CHUNK_MS (slow project callbacks) the rest of the chunk waits for a newer read; one row at least.
+          if (checked === next.length || (checked > 0 && performance.now() - readAt >= CHUNK_MS)) break;
+          if (checked === 0) first = i;
+          checked++;
+        }
+        done.push({ index: i, row, result: await settle(row, batch) });
+      }
+      // Right before the sends, the rows that passed are read again in one batch.
+      let fresh: Fresh | null = null;
+      for (const [k, { index, row, result }] of done.entries()) {
+        let final = result;
+        if (result.skip === null) {
+          // Past CHUNK_MS since the chunk's read (the sends before took it), this row and the ones after it are checked
+          // again on a new read. Never the first row checked: its own callbacks may be what takes that long.
+          if (index !== first && performance.now() - readAt >= CHUNK_MS) {
+            i = index;
+            break;
+          }
+          fresh ??= await readFresh(
+            store,
+            seq,
+            done.slice(k).flatMap((d) => (d.result.skip === null ? [d.row.candidate] : [])),
+          );
+          const latest = fresh;
+          final = await guarded(row.candidate.userId, () =>
+            recheck(opts, seq, withOrganization(row), seq.steps[row.due.index], latest),
+          );
+          if (final.skip === null) attempted.add(row.key);
+        }
+        yield {
+          seq,
+          candidate: row.candidate,
+          user: final.user,
+          organization: row.organization,
+          stepIndex: row.due.index,
+          dueAt: row.due.dueAt,
+          key: row.key,
+          mode,
+          skip: final.skip,
+        };
+      }
     }
   }
 }

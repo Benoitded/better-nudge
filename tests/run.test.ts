@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { last, sequence, step } from "../src/define";
+import { last, on, sequence, step } from "../src/define";
 import { resolveOptions, sendKey } from "../src/engine/evaluate";
 import { runNudges } from "../src/engine/run";
 import { nudge } from "../src/plugin";
@@ -55,6 +55,14 @@ const liveKey = (seq: string, userId: string) => sendKey("live", seq, "5d", user
 
 type Send = NudgeOptions["send"];
 const okSend = () => vi.fn<Send>(async () => ({ id: "re_1" }));
+
+/** Moves the engine's monotonic clock (`performance.now()`) forward by `skew` milliseconds; call restore() after. */
+function skewClock() {
+  const real = performance.now.bind(performance);
+  const state = { skew: 0, restore: () => spy.mockRestore() };
+  const spy = vi.spyOn(performance, "now").mockImplementation(() => real() + state.skew);
+  return state;
+}
 
 function run(sequences: SequenceDef[], send: Send, extra: Partial<NudgeOptions> = {}, now = NOW, st: Store = store) {
   const opts = resolveOptions({ ...base, send, sequences, ...extra }, "http://localhost:3000");
@@ -680,6 +688,38 @@ describe("runNudges", () => {
     expect(report.tripped).toBe(false);
   });
 
+  it("budget: a person on two rows of one sequence gets one email a day (the rows are checked together)", async () => {
+    const id = await makeUser();
+    const seq = sequence("run-budget-rows", {
+      candidates: async () => [
+        { userId: id, anchor: ANCHOR },
+        { userId: id, anchor: new Date(ANCHOR.getTime() - 5 * DAY) },
+      ],
+      steps: [step("5d", { id: "5d", template: tpl }), step("10d", { id: "10d", template: tpl })],
+      mode: "live",
+    });
+    const send = okSend();
+    const report = await run([seq], send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report.perSequence["run-budget-rows"]).toMatchObject({ sent: 1, skipped: { budget: 1 } });
+  });
+
+  it("the same step to the same person on two anchors in one run goes once", async () => {
+    const id = await makeUser();
+    const seq = sequence("run-same-step", {
+      candidates: async () => [
+        { userId: id, anchor: ANCHOR },
+        { userId: id, anchor: new Date(ANCHOR.getTime() - HOUR) },
+      ],
+      steps: [step("5d", { id: "5d", template: tpl, category: "transactional" })],
+      mode: "live",
+    });
+    const send = okSend();
+    const report = await run([seq], send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report.perSequence["run-same-step"]).toMatchObject({ sent: 1, skipped: { already_sent: 1 } });
+  });
+
   it("budget: the first sequence in config is sent, the second waits for the next day inside the grace", async () => {
     const id = await makeUser();
     const send = okSend();
@@ -847,20 +887,160 @@ describe("runNudges", () => {
     ["all", "marketing", "unsubscribed"],
     ["suppressed", "transactional", "suppressed"],
   ] as const)(
-    "an unsubscribe (%s) recorded after the page read stops the next send (%s)",
+    "an unsubscribe (%s) recorded after a row's checks stops its send (%s)",
     async (scope, category, reason) => {
       const [a, b] = [await makeUser(), await makeUser()];
-      const firstTo = await emailOf(a);
-      const send = vi.fn<Send>(async (email) => {
-        // The batch of this page was read before this send: b unsubscribes in between.
-        if (email.to === firstTo) await store.unsubscribe(b, scope);
-        return { id: "re_1" };
+      // canReceive runs in the checks, before the rows that pass are read again right before their sends.
+      const canReceive = vi.fn(async (user: { id: string }) => {
+        if (user.id === b) await store.unsubscribe(b, scope);
+        return true;
       });
+      const send = okSend();
       const id = `run-late-${scope}`;
-      const report = await run([seqFor(id, [a, b], { category })], send);
+      const report = await run([seqFor(id, [a, b], { category })], send, { canReceive });
       expect(send).toHaveBeenCalledTimes(1);
       expect(report.perSequence[id]).toEqual({ sent: 1, dryRun: 0, failed: 0, skipped: { [reason]: 1 } });
       expect(await store.findSend(liveKey(id, b))).toBeNull();
     },
   );
+
+  it("a row is sent on data read at most 5 s before: an unsubscribe during an earlier send counts once that read is older", async () => {
+    const [a, b, c, d] = [await makeUser(), await makeUser(), await makeUser(), await makeUser()];
+    const [toA, toC] = [await emailOf(a), await emailOf(c)];
+    const clock = skewClock();
+    try {
+      const send = vi.fn<Send>(async (email) => {
+        // Within the window: b unsubscribes while a is sent, and b was read again before a's send.
+        if (email.to === toA) await store.unsubscribe(b, "all");
+        // Past the window: d unsubscribes while c is sent, then 5 s pass before d's send.
+        if (email.to === toC) {
+          await store.unsubscribe(d, "all");
+          clock.skew += 5000;
+        }
+        return { id: "re_1" };
+      });
+      const report = await run([seqFor("run-window-read", [a, b, c, d])], send);
+      expect(send.mock.calls.map(([email]) => email.to)).toEqual([toA, await emailOf(b), toC]);
+      expect(report.perSequence["run-window-read"].skipped).toEqual({ unsubscribed: 1 });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a stop event or an unverified address recorded after a row's checks skips its send", async () => {
+    const [a, b, c] = [await makeUser(), await makeUser(), await makeUser()];
+    // canReceive runs in the checks, after the stop conditions and the verified address were read for these rows.
+    const canReceive = vi.fn(async (user: { id: string }) => {
+      if (user.id === b) await store.upsertActivity(b, "paid", new Date());
+      if (user.id === c)
+        await h.adapter.update({
+          model: "user",
+          where: [{ field: "id", value: c }],
+          update: { email: "c-new@example.com", emailVerified: false },
+        });
+      return true;
+    });
+    const seq = sequence("run-late-stop", {
+      candidates: async () => [a, b, c].map((userId) => ({ userId, anchor: ANCHOR })),
+      steps: [step("5d", { id: "5d", template: tpl })],
+      stopWhen: on("paid"),
+      mode: "live",
+    });
+    const send = okSend();
+    const report = await run([seq], send, { canReceive });
+    expect(send.mock.calls.map(([email]) => email.to)).toEqual([await emailOf(a)]);
+    expect(report.perSequence["run-late-stop"].skipped).toEqual({ stopped: 1, unverified: 1 });
+  });
+
+  it("past 5 s the rows left are checked again: a stop event or a callback's new answer during an earlier send counts", async () => {
+    const [a, b, c] = [await makeUser(), await makeUser(), await makeUser()];
+    const toA = await emailOf(a);
+    const ineligible = new Set<string>();
+    const stillEligible = vi.fn(async ({ userId }: { userId: string }) => !ineligible.has(userId));
+    const seq = sequence("run-late-recheck", {
+      candidates: async () => [a, b, c].map((userId) => ({ userId, anchor: ANCHOR })),
+      steps: [step("5d", { id: "5d", template: tpl })],
+      stopWhen: on("paid"),
+      stillEligible,
+      mode: "live",
+    });
+    const clock = skewClock();
+    try {
+      const send = vi.fn<Send>(async (email) => {
+        if (email.to === toA) {
+          await store.upsertActivity(b, "paid", new Date());
+          ineligible.add(c);
+          clock.skew += 5000;
+        }
+        return { id: "re_1" };
+      });
+      const report = await run([seq], send);
+      expect(send.mock.calls.map(([email]) => email.to)).toEqual([toA]);
+      expect(report.perSequence["run-late-recheck"].skipped).toEqual({ stopped: 1, not_eligible: 1 });
+      // Once per row, then again for c on the newer read (b stops before it, on its stop event).
+      expect(stillEligible).toHaveBeenCalledTimes(4);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("a send that failed for good on one anchor blocks the same step on another anchor; a retryable failure does not", async () => {
+    const [x, y] = [await makeUser(), await makeUser()];
+    const step5 = step("5d", { id: "5d", template: tpl, category: "transactional" });
+    const seqAt = (anchor: Date) =>
+      sequence("run-other-anchor", {
+        candidates: async () => [x, y].map((userId) => ({ userId, anchor })),
+        steps: [step5],
+        mode: "live",
+      });
+    const toX = await emailOf(x);
+    const first = vi.fn<Send>(async (email) => {
+      // x: the email may have left; y: the provider refused it before taking it.
+      throw Object.assign(new Error("boom"), { retryable: email.to !== toX });
+    });
+    expect((await run([seqAt(ANCHOR)], first)).perSequence["run-other-anchor"].failed).toBe(2);
+    const second = okSend();
+    const report = await run([seqAt(new Date(ANCHOR.getTime() - HOUR))], second);
+    expect(second.mock.calls.map(([email]) => email.to)).toEqual([await emailOf(y)]);
+    expect(report.perSequence["run-other-anchor"]).toMatchObject({ sent: 1, skipped: { already_sent: 1 } });
+  });
+
+  it("a retryable failure is not claimed again in the same run when candidates() returns its row again later", async () => {
+    const x = await makeUser();
+    const others = await Promise.all(Array.from({ length: 51 }, () => makeUser()));
+    const toX = await emailOf(x);
+    const seq = sequence("run-repeat-row", {
+      // The second x row lands in the next chunk of 50 checks.
+      candidates: async () => [x, ...others, x].map((userId) => ({ userId, anchor: ANCHOR })),
+      steps: [step("5d", { id: "5d", template: tpl })],
+      mode: "live",
+    });
+    const send = vi.fn<Send>(async (email) => {
+      if (email.to === toX) throw new Error("503");
+      return { id: "re_1" };
+    });
+    const report = await run([seq], send);
+    expect(send.mock.calls.filter(([email]) => email.to === toX)).toHaveLength(1);
+    expect(report.perSequence["run-repeat-row"]).toMatchObject({ sent: 51, failed: 1, skipped: { already_sent: 1 } });
+    expect(await store.findSend(liveKey("run-repeat-row", x))).toMatchObject({ status: "failed", attempts: 1 });
+  });
+
+  it("a row that passes its checks and whose send fails holds back a later row of the same person in the chunk", async () => {
+    const x = await makeUser();
+    const seq = sequence("run-held-back", {
+      candidates: async () => [
+        { userId: x, anchor: ANCHOR },
+        { userId: x, anchor: new Date(ANCHOR.getTime() - HOUR) },
+      ],
+      steps: [step("5d", { id: "5d", template: tpl, category: "transactional" })],
+      mode: "live",
+    });
+    const send = vi.fn<Send>(async () => {
+      throw new Error("503");
+    });
+    const report = await run([seq], send);
+    // Counted as sent for the rows after it when it passed: missed this run, never sent twice.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report.perSequence["run-held-back"]).toMatchObject({ sent: 0, failed: 1, skipped: { already_sent: 1 } });
+  });
 });

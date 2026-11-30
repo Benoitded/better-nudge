@@ -389,6 +389,44 @@ describe("evaluate and planNudges", () => {
     }
   });
 
+  it("120 due candidates are checked on a few batched reads, not on reads per row", { timeout: 120_000 }, async () => {
+    const pg = await makeAuth(base);
+    try {
+      const st = createStore(pg.adapter);
+      for (let i = 0; i < 120; i++) {
+        const u = await pg.adapter.create<{ id: string }>({
+          model: "user",
+          data: { name: "x", email: `r${i}@example.com`, emailVerified: true, createdAt: NOW, updatedAt: NOW },
+        });
+        await st.upsertActivity(u.id, "search", ago(10 * DAY));
+        // A third stopped, a third unsubscribed: every check has something to read.
+        if (i % 3 === 0) await st.upsertActivity(u.id, "found", ago(HOUR));
+        if (i % 3 === 1) await st.unsubscribe(u.id, "all");
+      }
+      const calls: Record<string, number> = {};
+      const counting = new Proxy(pg.adapter, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            calls[String(prop)] = (calls[String(prop)] ?? 0) + 1;
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      }) as DBAdapter;
+      const seq = sequence("batched", { start: last("search"), steps: [mk("10d")], stopWhen: on("found") });
+      const skips: Record<string, number> = {};
+      for await (const e of evaluate(createStore(counting), opts([seq]), seq, NOW))
+        skips[e.skip ?? "due"] = (skips[e.skip ?? "due"] ?? 0) + 1;
+      expect(skips).toEqual({ due: 40, stopped: 40, unsubscribed: 40 });
+      // getModes, the scan, one findSends, then three chunks of 50 at most: five reads for the checks and three to
+      // read the rows that passed again.
+      expect(calls).toEqual({ findMany: 1 + 1 + 1 + 3 * 5 + 3 * 3 });
+    } finally {
+      await pg.close();
+    }
+  });
+
   it('canReceive false skips "not_eligible", a throw skips "error"', async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

@@ -155,7 +155,30 @@ About 15 minutes. Tick each box.
 
   Do not use the old `@better-auth/cli` (1.4): it drops the plugin's indexes, and the no-duplicate guarantee relies on the unique keys. Without the CLI, take the tables from `nudgeSchema` (exported from `better-nudge`) and keep the unique keys; if the one on `nudgeSend.key` is missing the run notices the twin row after its claim, sends neither and logs an error. Without the one on `nudgeSetting.sequence` the run lock is not exclusive: two overlapping runs may both evaluate, and the daily budget is no longer guaranteed. Rename tables like with any Better Auth plugin: `nudge({ schema: { nudgeSend: { modelName: "nudge_sends" } } })` (see [`examples/readme/options.ts`](examples/readme/options.ts)).
 
-  A `signup` sequence scans `user.createdAt` on every run: on a large user table, index it.
+- [ ] **Index `user.createdAt` yourself** if a sequence starts on `signup`: it scans that column on every run. The plugin does not add this index, because `user` is your table: an index there is yours to name and to build at a quiet moment. On SQLite it made the scan 4 times faster at 100,000 users; Postgres uses it while the window (longest step plus grace) holds a small share of your users, and otherwise walks the primary key, once per run ([docs/benchmarks.md](docs/benchmarks.md)).
+
+  ```sql
+  -- Postgres: CONCURRENTLY keeps signups and updates going while it builds (run it outside a transaction)
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS "user_createdAt_idx" ON "user" ("createdAt");
+  -- SQLite
+  CREATE INDEX IF NOT EXISTS "user_createdAt_idx" ON "user" ("createdAt");
+  -- MySQL (InnoDB builds it online)
+  CREATE INDEX `user_createdAt_idx` ON `user` (`createdAt`);
+  ```
+
+  Your column may be `created_at`: use the name in your schema. MongoDB: `db.user.createIndex({ createdAt: 1 })`. With an ORM, declare it in your schema so its migrations know about it:
+
+  ```ts
+  // Drizzle: the third argument of your user table
+  export const user = pgTable("user", { /* your columns */ }, (table) => [index("user_createdAt_idx").on(table.createdAt)]);
+  ```
+
+  ```prisma
+  // Prisma: in your User model
+  @@index([createdAt], map: "user_createdAt_idx")
+  ```
+
+  On a large Postgres table, make the migration your ORM generates use `CREATE INDEX CONCURRENTLY` (outside a transaction), or create the index by hand first with the statement above.
 
 - [ ] **Set the environment variables.**
 
@@ -542,7 +565,9 @@ Hours are whole numbers from 0 to 23, `from` and `to` must differ, and `grace` m
 
 ## Scaling
 
-- **Batches**: candidates are evaluated 500 at a time, not all in memory.
+- **Measured** (`pnpm bench`, [docs/benchmarks.md](docs/benchmarks.md)): on PGlite in process (no network) on an Apple M4 Pro, a first live run over 100,000 users (1,781 due, 1,087 sent, `maxPerRun` raised) takes about 1 s and 3,547 database calls, then 80 ms and 89 calls once nothing new is due; at 300,000 users, 2.6 s then 0.3 s. Beyond the scan, the cost follows the rows due, not the users: about 8 calls per 50 due rows, plus 3 per email sent.
+- **Over the network** every call is a round trip: with 1 ms added to each, the 100,000 user run takes 5.7 s (14.3 s before the checks were batched). Keep the database close to where the run executes.
+- **Batches**: candidates are read 500 at a time, not all in memory, and checked 50 at a time, each chunk on one batched read; the rows that pass are read again in one batch right before they are sent (see [Safety](#safety)).
 - **One run at a time**: a run takes a lock. A second one, started while the first is working, does nothing and returns `locked: true`, so the daily budget is never exceeded by overlapping crons. The run refreshes its lock before each row, so only a lock left untouched for `maxRunMs` plus 60 s (a crashed run) is taken over. The lock needs the unique key on `nudgeSetting.sequence` (see [Create the tables](#quick-start)).
 - **`maxRunMs`** (default 240000): past it, the run starts no new email, and reports `stoppedBy: "deadline"`; the next run picks up. Keep it under your platform's function limit. `maxPerRun` (default 200) is the circuit breaker: `tripped: true`, `stoppedBy: "maxPerRun"`.
 - **Stuck sends**: a row left `claimed` by a run that died mid-send, older than 2 x `sendTimeoutMs` plus 60 s, is counted as `stuck` in the report and shown in the admin. It is never resent: the email may have left.
@@ -568,7 +593,8 @@ stateDiagram-v2
 - Only a `send` that throws is retried, up to 3 attempts, and not when the error carries `retryable: false`. So when the email may have gone out (a network error or a 5xx after the request left, with no idempotency key to dedupe the retry), throw `Object.assign(new Error("..."), { retryable: false })`: the row is failed for good. The built-in senders do this for you (see [Providers](#providers)).
 - A `send` that times out (`sendTimeoutMs`, default 30 s), a process that crashes mid-send and a stuck `claimed` row are never retried.
 - `send` receives an `idempotencyKey` (the row's key): pass it to your provider if it supports one.
-- Unsubscribes and suppression are re-checked right before each send.
+- After each row's checks and callbacks, its unsubscribes, suppression, user (and, for a marketing step, whether the address is still verified), start and stop events and, for an organization, members are read again before its send, in one batch for up to 50 rows. At that re-check, everything the row stands on (those reads, the other checks, your `stopWhen` functions, `stillEligible` and `canReceive`) is at most 49 sends and at most 5 seconds old: once 5 s have passed since a chunk's read, the rows still waiting are checked again on a new read, callbacks included. The one exception is the first row of a chunk when its own callbacks take longer than 5 s. The 5 s are counted at the re-check: rendering the template and claiming the row come after it. An unsubscribe that lands inside that window is seen by the next run.
+- A step already sent to a person on one anchor is not sent on another; a send that may have left (failed for good, or still `claimed` after a crash) counts as sent there. A retryable failure is retried by the next run, never twice in one run.
 
 ### Rate limits
 

@@ -4,7 +4,15 @@ import type { DBAdapter } from "better-auth/types";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { on, sequence, step } from "../src/define";
 import { nudge } from "../src/plugin";
-import { type Activity, backfill, createStore, type NewSend, type Store } from "../src/store";
+import {
+  type Activity,
+  activityKey,
+  backfill,
+  createStore,
+  type NewSend,
+  type SendPatch,
+  type Store,
+} from "../src/store";
 import type { NudgeOptions } from "../src/types";
 import { makeAuth } from "./helpers/makeAuth";
 
@@ -268,7 +276,7 @@ describe("sends", () => {
       await store.claimSend(newSend(userId, key, patch));
       await store.finishSend(key, { status: patch.status === "dry_run" ? "dry_run" : "sent", sentAt });
     }
-    expect(await store.countMarketingSentSince(userId, since)).toBe(2);
+    expect((await store.countMarketingSentSince([userId, "nobody"], since)).get(userId)).toBe(2);
   });
 
   it("listSends filters and counts, countSends counts since a date", async () => {
@@ -407,6 +415,83 @@ describe("batched reads", () => {
     expect(scopes.get(ids[500])).toEqual(new Set(["suppressed"]));
     expect(scopes.has(ids[1])).toBe(false);
     expect(await store.getUsers([])).toEqual(new Map());
+  });
+
+  it("sendsSince returns what may have left: sent, dry_run, claimed and failed for good, not a retryable failure", async () => {
+    const [u1, u2, other] = [await makeUser(), await makeUser(), await makeUser()];
+    const before = new Date(Date.now() - 60_000);
+    const add = async (userId: string, name: string, patch: Partial<NewSend>, finish?: SendPatch) => {
+      const key = `ss:${name}:${userId}`;
+      await store.claimSend(newSend(userId, key, { sequence: "ss", ...patch }));
+      if (finish) await store.finishSend(key, finish);
+      return key;
+    };
+    const kept = [
+      await add(u1, "sent", {}, { status: "sent", sentAt: new Date() }),
+      await add(u1, "claimed", {}),
+      await add(u1, "failed-final", {}, { status: "failed", retryable: false, error: "timed out" }),
+      await add(u2, "sent", { step: "2d" }, { status: "sent", sentAt: new Date() }),
+    ];
+    await add(u1, "failed-retry", {}, { status: "failed", retryable: true, error: "503" });
+    await add(u1, "other-seq", { sequence: "zz" }, { status: "sent", sentAt: new Date() });
+    await add(u1, "dry", { mode: "dry_run" }, { status: "dry_run" });
+    await add(other, "sent", {}, { status: "sent", sentAt: new Date() });
+    const rows = await store.sendsSince("ss", "live", [u1, u2, "nobody"], before);
+    expect(rows.map((r) => r.key).sort()).toEqual(kept.sort());
+    expect(await store.sendsSince("ss", "dry_run", [u1], before)).toMatchObject([{ key: `ss:dry:${u1}` }]);
+    expect(await store.sendsSince("ss", "live", [u1, u2], new Date(Date.now() + 60_000))).toEqual([]);
+  });
+
+  it("findActivities reads more than 500 keys, a person's and an organization's, and leaves out missing ones", async () => {
+    const at = new Date("2026-03-01T00:00:00Z");
+    const userId = await makeUser();
+    await store.upsertActivity(userId, "fa", at);
+    for (let i = 0; i < 501; i += 100)
+      await Promise.all(
+        Array.from({ length: Math.min(100, 501 - i) }, (_, j) =>
+          store.upsertActivity({ organizationId: `fa-org-${i + j}` }, "fa", at),
+        ),
+      );
+    const keys = Array.from({ length: 501 }, (_, i) => activityKey({ organizationId: `fa-org-${i}` }, "fa"));
+    const found = await store.findActivities([activityKey(userId, "fa"), ...keys, activityKey(userId, "missing")]);
+    expect(found.size).toBe(502);
+    expect(found.get(activityKey(userId, "fa"))).toMatchObject({ userId, event: "fa", count: 1 });
+    expect(found.get(keys[500])).toMatchObject({ organizationId: "fa-org-500" });
+    expect(new Date(found.get(keys[500])?.lastAt as Date).getTime()).toBe(at.getTime());
+    expect(await store.findActivities([])).toEqual(new Map());
+  });
+
+  it("sendsSince and countMarketingSentSince page past 500 rows of one user with their conditions on every page", async () => {
+    const userId = await makeUser();
+    const since = new Date(Date.now() - 3_600_000);
+    const row = (i: number, sequence: string) => ({
+      // Matching and other rows interleave in key order, so every page mixes them.
+      key: `kp:${String(i).padStart(4, "0")}:${sequence}:${userId}`,
+      userId,
+      sequence,
+      step: "1d",
+      anchor: new Date("2026-01-01T00:00:00Z"),
+      mode: "live",
+      category: "marketing",
+      status: "sent",
+      retryable: true,
+      to: "x@example.com",
+      subject: "s",
+      attempts: 1,
+      createdAt: new Date(),
+      sentAt: new Date(),
+    });
+    for (let i = 0; i < 620; i += 100)
+      await Promise.all(
+        Array.from({ length: Math.min(100, 620 - i) }, (_, j) =>
+          adapter.create({ model: "nudgeSend", data: row(i + j, (i + j) % 6 === 5 ? "kp-other" : "kp") }),
+        ),
+      );
+    const rows = await store.sendsSince("kp", "live", [userId], since);
+    expect(rows.length).toBe(620 - 103);
+    expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
+    expect(rows.every((r) => r.sequence === "kp")).toBe(true);
+    expect((await store.countMarketingSentSince([userId], since)).get(userId)).toBe(620);
   });
 });
 

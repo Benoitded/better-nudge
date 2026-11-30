@@ -65,7 +65,8 @@
     "lint": "biome check .",
     "check:exports": "publint && attw --pack . --profile esm-only --exclude-entrypoints ./react/styles.css && node tests/smoke/require.cjs",
     "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
-    "screenshots": "node scripts/screenshots.ts"
+    "screenshots": "node scripts/screenshots.ts",
+    "bench": "node scripts/bench.ts"
   },
   "peerDependencies": {
     "better-auth": ">=1.7.0 <2",

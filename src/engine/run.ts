@@ -107,7 +107,8 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
 
 /**
  * One run: every sequence in config order, each due row claimed, rendered and sent (or recorded in dry_run).
- * Rows are taken one at a time from evaluate, so this run's own sends count against the daily budget.
+ * Rows are taken one at a time from evaluate, and this run's own sends count against the daily budget (in the chunk
+ * being checked, as they pass their checks; see evaluate).
  * Only one run at a time: a run that cannot take the lock returns `locked: true` and does nothing; a lock older than
  * maxRunMs + 60s is presumed dead and taken over. The run stops with `tripped: true` when a live row would be
  * claimed beyond maxPerRun live claims (dry_run rows send nothing, so they do not count), `stoppedBy: "maxPerRun"`,

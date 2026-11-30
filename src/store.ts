@@ -77,8 +77,8 @@ export const stuckBefore = (now: Date, sendTimeoutMs: number) => new Date(now.ge
 const eq = (field: string, value: Where["value"]): Where => ({ field, value });
 /** Whose activity: a user id, or an organization. */
 export type Owner = string | { organizationId: string };
-// "org:" keeps an organization's key apart from a user's, even when both tables number their ids alike.
-const activityKey = (owner: Owner, event: string) =>
+/** The unique key of an activity row. "org:" keeps an organization's apart from a user's, even when both tables number their ids alike. */
+export const activityKey = (owner: Owner, event: string) =>
   typeof owner === "string" ? `${owner}:${event}` : `org:${owner.organizationId}:${event}`;
 const ownerColumns = (owner: Owner) =>
   typeof owner === "string" ? { userId: owner } : { organizationId: owner.organizationId };
@@ -131,12 +131,14 @@ export function createStore(adapter: DBAdapter) {
   /**
    * The rows whose `field` is one of `values`, 500 values per `in` query, each chunk read by keyset pages on `by`.
    * @param by - A unique field to page on; when it is `field` itself, one query per chunk is enough.
+   * @param and - More conditions every row must meet (optional).
    */
   const findIn = async <T extends Record<string, unknown>>(
     model: string,
     field: string,
     values: string[],
     by: string,
+    and: Where[] = [],
   ) => {
     const out: T[] = [];
     const unique = [...new Set(values)];
@@ -148,6 +150,7 @@ export function createStore(adapter: DBAdapter) {
           model,
           where: [
             { field, operator: "in", value: chunk },
+            ...and,
             ...(after === null ? [] : [{ field: by, operator: "gt", value: after as string } as const]),
           ],
           sortBy: { field: by, direction: "asc" },
@@ -187,6 +190,12 @@ export function createStore(adapter: DBAdapter) {
 
   return {
     getActivity,
+
+    /** The activity rows with these keys (see `activityKey`), by key; keys with no row are left out. */
+    async findActivities(keys: string[]): Promise<Map<string, Activity>> {
+      const rows = await findIn<Activity & Record<string, unknown>>("nudgeActivity", "key", keys, "key");
+      return new Map(rows.map((r) => [r.key, r]));
+    },
 
     /** Records one occurrence of an event: count + 1, lastAt and lastData moved, firstAt set on the first one. */
     async upsertActivity(owner: Owner, event: string, at: Date, data?: Record<string, unknown>): Promise<void> {
@@ -365,43 +374,32 @@ export function createStore(adapter: DBAdapter) {
     },
 
     /**
-     * True when this step already went to this user (sent, or recorded in dry_run) after `since`, whatever the anchor.
-     * Catches an anchor that candidates() derives from now, which changes the key on every run.
+     * The sends of a sequence in a mode to these users created after `since`, any step and anchor, that may have left:
+     * sent or recorded in dry_run, still claimed (a crash mid-send) or failed for good (a timeout, `retryable: false`).
+     * A step that already went to a user after its anchor is not sent again, even when candidates() derives the anchor
+     * from now, which changes the key on every run; when in doubt, it is missed rather than sent twice.
      */
-    async hasSendSince(
-      sequence: string,
-      step: string,
-      userId: string,
-      mode: Exclude<Mode, "off">,
-      since: Date,
-      organizationId?: string,
-    ) {
-      const count = await adapter.count({
-        model: "nudgeSend",
-        where: [
-          eq("userId", userId),
-          ...(organizationId === undefined ? [] : [eq("organizationId", organizationId)]),
-          eq("sequence", sequence),
-          eq("step", step),
-          eq("mode", mode),
-          { field: "status", operator: "in", value: ["sent", "dry_run"] },
-          { field: "createdAt", operator: "gt", value: since },
-        ],
-      });
-      return count > 0;
+    async sendsSince(sequence: string, mode: Exclude<Mode, "off">, userIds: string[], since: Date): Promise<SendRow[]> {
+      const rows = await findIn<SendRow & Record<string, unknown>>("nudgeSend", "userId", userIds, "key", [
+        eq("sequence", sequence),
+        eq("mode", mode),
+        { field: "status", operator: "in", value: ["sent", "dry_run", "claimed", "failed"] },
+        { field: "createdAt", operator: "gt", value: since },
+      ]);
+      // A retryable failure did not leave: the send threw before the provider took it.
+      return rows.filter((r) => r.status !== "failed" || !r.retryable);
     },
 
-    /** Marketing emails really sent (status sent) to a user since a date: the daily budget. */
-    countMarketingSentSince(userId: string, since: Date) {
-      return adapter.count({
-        model: "nudgeSend",
-        where: [
-          eq("userId", userId),
-          eq("category", "marketing"),
-          eq("status", "sent"),
-          { field: "sentAt", operator: "gte", value: since },
-        ],
-      });
+    /** Marketing emails really sent (status sent) to each of these users since a date: the daily budget. Users with none are left out. */
+    async countMarketingSentSince(userIds: string[], since: Date): Promise<Map<string, number>> {
+      const rows = await findIn<{ userId: string }>("nudgeSend", "userId", userIds, "key", [
+        eq("category", "marketing"),
+        eq("status", "sent"),
+        { field: "sentAt", operator: "gte", value: since },
+      ]);
+      const out = new Map<string, number>();
+      for (const r of rows) out.set(r.userId, (out.get(r.userId) ?? 0) + 1);
+      return out;
     },
 
     /** Modes chosen in the admin, only for sequences that have a setting row. */
