@@ -5,7 +5,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/admin-sequences-dark.png">
-    <img src="docs/images/admin-sequences.png" alt="The better-nudge admin: each sequence with its mode, steps, and emails sent in the last 7 and 30 days" width="860">
+    <img src="docs/images/admin-sequences.png" alt="The better-nudge admin: each sequence with its last 30 days as daily bars, its sends, failures and mode" width="860">
   </picture>
 </p>
 
@@ -15,7 +15,7 @@
 | **Any host** | Vercel Schedules, a VPS crontab, GitHub Actions, Cloudflare Cron Triggers. |
 | **Safe by default** | Starts in dry run. Never sends the same email twice. Never blasts your old users on the first deploy. |
 | **GDPR ready** | One-click unsubscribe, a preferences page, bounce suppression, consent hook, export, retention. |
-| **An admin included** | See what the next run will send, preview each email, look a person up, switch a sequence live. |
+| **An admin included** | See what the next run will send, try each email with sample values or a real person's, look a person up, switch a sequence live. |
 
 Better Auth 1.7 or later, Node 20 or later, any database Better Auth supports (tested on Postgres and SQLite, through the Kysely, Drizzle and Prisma adapters). The package is ESM; CommonJS code can `require()` it on Node 20.19+ or 22.12+.
 
@@ -52,9 +52,10 @@ Each email is recorded under a key (`mode:sequence:step:user:anchor`) that your 
 
 | | |
 |---|---|
-| **Next run**: what the next run would send, and why the others are skipped.<br><br><img src="docs/images/admin-plan.png" alt="Next run tab: per sequence the number of emails due and the skip reasons, then the list of emails due" width="420"> | **Sent**: the history, filterable, with dry-run rows and stuck sends.<br><br><img src="docs/images/admin-sent.png" alt="Sent tab: the list of sent and dry-run emails with their status" width="420"> |
-| **People**: one person's sends and unsubscribes, export and suppress.<br><br><img src="docs/images/admin-people.png" alt="People tab: one person's sends and unsubscribes with actions" width="420"> | **Preferences**: a component for your settings page, per sequence.<br><br><img src="docs/images/preferences.png" alt="The NudgePreferences component: a switch for all emails and one per sequence" width="420"> |
-| **Unsubscribe page**: built in, one click from the email, in English or French.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/unsubscribe-page-dark.png"><img src="docs/images/unsubscribe-page.png" alt="The built-in unsubscribe page" width="320"></picture> | **Preview**: every email rendered with a real user's data, and "Send me a test".<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/admin-preview-dark.png"><img src="docs/images/admin-preview.png" alt="An email preview in the admin" width="420"></picture> |
+| **A sequence, open**: each step with its subject, its last 30 days and how many are due now.<br><br><img src="docs/images/admin-sequences-open.png" alt="Sequences tab with a row open on its steps, and the tooltip of one day's bar" width="420"> | **Emails**: a playground to render any step with sample values or a real person's, on desktop or phone.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/admin-emails-dark.png"><img src="docs/images/admin-emails.png" alt="Emails tab: the playground with editable sample values beside the rendered email, its values highlighted" width="420"></picture> |
+| **Variables**: where each value lands in the email, by name.<br><br><img src="docs/images/admin-emails-variables.png" alt="Emails tab in Variables mode: each injected value shown as its name, such as {data.city}" width="420"> | **Next run**: what the next run would send, and why the others are skipped.<br><br><img src="docs/images/admin-plan.png" alt="Next run tab: per sequence the number of emails due and the skip reasons, then the list of emails due" width="420"> |
+| **Sent**: the history by day, with the detail of each send.<br><br><img src="docs/images/admin-sent.png" alt="Sent tab: emails grouped by day, and the detail of a refused send with a button to suppress the address" width="420"> | **People**: one person's emails and what they receive, export and suppress.<br><br><img src="docs/images/admin-people.png" alt="People tab: one person's emails and their subscriptions with actions" width="420"> |
+| **Preferences**: a component for your settings page, per sequence.<br><br><img src="docs/images/preferences.png" alt="The NudgePreferences component: a switch for all emails and one per sequence" width="420"> | **Unsubscribe page**: built in, one click from the email, in English or French.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/unsubscribe-page-dark.png"><img src="docs/images/unsubscribe-page.png" alt="The built-in unsubscribe page" width="320"></picture> |
 
 ## Why not a hosted tool?
 
@@ -272,7 +273,35 @@ export default function Page() {
 }
 ```
 
-Four tabs, kept in `?nudgeTab=`: **Sequences** (mode of each, steps, 7 and 30 day counts, an email preview, "Send me a test"), **Next run** (the read-only plan: per sequence how many are due and why the others are skipped, then the first 500 emails due), **Sent** (the history, filterable, with the count of stuck sends) and **People** (look one person up by email: their last 100 sends, stuck ones marked, and unsubscribes, each of which an admin can undo; "Unsubscribe from all", "Suppress" after an inline confirmation, and a JSON export of that admin view, last 100 sends only: for a full access request use `auth.api.nudgeExportUser`). It needs `nudgeClient()` on your auth client. A test send renders with the chosen user's data but its unsubscribe link is yours.
+Five tabs, kept in `?nudgeTab=`, and on the right how many emails the next run would send (live sequences only). That count, "stopped now" and the steps' "due now" come from the plan, which evaluates every sequence: it loads only once the Sequences or Next run tab is shown, is shared by both, and loads again once after a mode change, however many changes come in meanwhile.
+
+- **Sequences**: one sentence on the last 30 days (emails sent, dry runs, how many due now are held back because the person already acted, unsubscribes), then a ledger: per sequence a bar per day for the last 30 days (hover one for its date and counts), sent, **stopped now**, failed, and the mode as a dot and a word that opens a menu (Off, Dry run, Live, one line of help each; going live asks first). A row opens on its steps: day, subject (rendered with the sample values when the row first opens, then kept for the session), sent, how many the next run would send (live) or record (dry run), failed, "Preview" (opens the Emails tab on it) and "Send test", then where the sequence starts, what stops it and who it writes to.
+- **Emails**: every step in a playground (`?nudgeTab=emails&email=<sequence>.<step>` links to one). Render it with **sample values** (the step's `preview`, each field editable: the name, the string fields of `data` under their `labels` or their key in words, the organization) or for **a real person** found by email, in a language, on a desktop or phone width; **Values** highlights each injected value, **Variables** shows its name (`{user.name}`, `{data.city}`, `{organization.name}`, `{unsubscribeUrl}`). "Send me a test" sends the same render to you; it waits while you type and while the preview renders, so the test is what the screen shows.
+- **Next run**: the read-only plan: how many are due live and in dry run, per sequence how many are due and why the others are skipped, then the first 500 emails due.
+- **Sent**: the history by day, searchable by address, filtered by sequence and by status (each with its count, stuck included). A send opens beside the list (Escape closes it): what it means (a refused address can be suppressed from there; a stuck one is explained), its provider id, attempts and a timeline read from its row. A send cut short before its template rendered has no stored subject, and says so.
+- **People**: look one person up by email: their last 100 emails (stuck ones marked) and, sequence by sequence, whether they receive it, with Unsubscribe or Resubscribe; "Unsubscribe from all", "Suppress" and "Lift suppression", each after an inline confirmation, and a JSON export of that admin view, last 100 emails only: for a full access request use `auth.api.nudgeExportUser`.
+
+It needs `nudgeClient()` on your auth client. A test send renders with the chosen values but its unsubscribe link is yours. Every number is one the plugin stores or computes now: skips are not stored, so "stopped now" is the next run's count, not a history. The daily bars are the server's 30 UTC days; they are read from at most 10,000 rows per sequence over the 30 days (not per day), the newest first, so past that the older days show as not counted rather than short, and the 30 day totals are then counted apart.
+
+Sample values come from the step's `preview` option:
+
+```ts
+step("10d", {
+  id: "miss-you",
+  template: missYou,
+  // The playground offers one field per string of `data`; list every field the template reads.
+  preview: {
+    name: "Sam",
+    locale: "fr",
+    data: { city: "Lyon", trialEnds: "2026-12-01" },
+    // Optional: a field's label in the playground (default: its key in words, "Trial ends").
+    labels: { city: "City of the search" },
+    organization: { name: "Rivera Lab" },
+  },
+});
+```
+
+Variables mode renders the email a second time with a marker in place of each string value, then finds each marker in the output; no template is parsed or evaluated. A value is found as is, HTML-escaped or URL-encoded. Only string values in the text are highlighted: a value inside an attribute (a link's `href`) or a `title`, `style`, `script` or `textarea` element stays as it is, and numbers, dates and other non-strings are never marked. One the template changes (cuts to a first name, upper-cases, reformats) cannot be located: that field then shows unhighlighted, with a note, rather than a guess. A template that throws on a marker (`new URL(data.link)`) still previews, unhighlighted.
 
 Mount it behind your own admin guard; the routes check `isAdmin` as well. By default `isAdmin` splits `user.role` on commas (how Better Auth's admin plugin stores several roles) and looks for `admin`, so `"user, admin"` passes; pass your own for anything else: `nudge({ isAdmin: (user) => user.role === "owner" })` (see [`examples/readme/options.ts`](examples/readme/options.ts)).
 
@@ -282,11 +311,11 @@ The admin and the preferences component speak French with `locale="fr"` or `labe
 <NudgeAdmin client={authClient} locale="fr" labels={{ ...frLabels, sends: "Envoyés" }} />
 ```
 
-Styling is one stylesheet with `nudge-` prefixed classes and CSS variables you can override on `:root` or `.nudge-admin`: `--nudge-accent`, `--nudge-bg`, `--nudge-fg`, `--nudge-muted`, `--nudge-border`, `--nudge-radius`, `--nudge-font`, `--nudge-mono`, `--nudge-success`, `--nudge-danger`.
+Styling is one stylesheet with `nudge-` prefixed classes and CSS variables you can override on `:root` or `.nudge-admin`: `--nudge-accent`, `--nudge-bg`, `--nudge-fg`, `--nudge-muted`, `--nudge-border`, `--nudge-radius`, `--nudge-font`, `--nudge-mono`, `--nudge-success`, `--nudge-danger`, `--nudge-warning` (stuck sends), `--nudge-mark` and `--nudge-var-fg` / `--nudge-var-bg` (the highlighted values and variable names of the Emails tab). The email frame reads them from the admin, with `--nudge-fg` as the text of a highlighted value, so the marks follow the scheme; under `unstyled` the frame gets no highlight style.
 
 Dark mode follows, from the closest: the component's `colorScheme` prop (`"light"`, `"dark"`, or `"system"`, the default), then your app's own theme on an ancestor (`data-theme="dark"` or `"light"`, or a `.dark` or `.light` class, as next-themes and Tailwind set on `<html>`), then the OS. So a manual theme toggle needs no remapping; to pin one look whatever the page does, pass `<NudgeAdmin client={authClient} colorScheme="dark" />` (every component takes the prop). Under a pinned scheme or a theme class below `<html>`, set your variable overrides on `.nudge-admin` / `.nudge-prefs` rather than `:root`. The built-in unsubscribe page has no app around it and follows the OS.
 
-Each tab is also a component of its own, with the same props as `NudgeAdmin` but `defaultTab`: `NudgeSequences`, `NudgePlan`, `NudgeSends`, `NudgePerson`, and `NudgeEmailPreview` (`sequence` and `step` props) for one email and its test send.
+Each tab is also a component of its own, with the same props as `NudgeAdmin` but `defaultTab`: `NudgeSequences` (pass `onPreview` to show "Preview" on its steps), `NudgeEmails` (`email="<sequence>.<step>"` to pick the first one), `NudgePlan`, `NudgeSends`, `NudgePerson`, and `NudgeEmailPreview` (`sequence` and `step` props) for one email and its test send.
 
 ## Bring your own UI
 
@@ -317,18 +346,19 @@ Every hook returns `{ data, error, loading, reload }` plus its actions; an actio
 | Hook | Data | Actions |
 |---|---|---|
 | `useNudgePreferences(client, { token? })` | the person's preferences | `update(scope, subscribed)`: flips the switch in `data` at once, keeps the server's answer, and puts the switch back when it rejects; `updating` |
-| `useNudgeSequences(client)` | `{ sequences }` | `setMode(sequence, mode)`, `preview(ref)`, `sendTest(ref)` |
-| `useNudgePlan(client)` | the next run (`Plan`) | |
-| `useNudgeSends(client, { sequence?, status?, to?, offset?, limit? })` | `{ rows, total }` | |
+| `useNudgeSequences(client)` | `{ sequences, unsubscribes30d, sendToUnverified, from }`; each sequence with its steps (sample values and 30 day counts), start and stop rules, 30 day counts and `daily` | `setMode(sequence, mode)`, `preview(ref)`, `sendTest(ref)` |
+| `useNudgeEmails(client)` | `{ emails }`: every step with its sequence, keyed `<sequence>.<step>` | |
+| `useNudgePlan(client)` | the next run (`Plan`); a `reload()` while it loads waits for it, then loads once | |
+| `useNudgeSends(client, { sequence?, status?, to?, offset?, limit? })` | `{ rows, total, statusCounts }`; `status` may be `"stuck"`, `to` matches part of the address in any case; a page or status change keeps the `statusCounts` it has (they depend on the sequence and the address), `reload()` counts again | `suppress(userId)` |
 | `useNudgePerson(client)` | the person looked up, or null | `lookup(email)`, `unsubscribe(scope = "all")`, `resubscribe(scope)`, `suppress()`; each rejects with code `PERSON_NOT_LOADED` while a lookup loads or after it failed, so it never acts on the previous person |
-| `useNudgeEmailPreview(client, { sequence, step, userId? })` | `{ subject, html?, text? }` | `sendTest()` |
+| `useNudgeEmailPreview(client, { sequence, step, userId?, sample?, locale?, marks? })` | `{ subject, html?, text?, from, to, marked? }`: `sample` overrides the step's `preview` values, `marks` adds where each value went | `sendTest()`, with the same inputs |
 
 To keep the built-in markup but none of its look, pass `unstyled` to any component: it renders no `nudge-` class, so the stylesheet has no effect and your own CSS starts from plain HTML.
 
 ## Concepts
 
 - **Anchor**: the moment a step's delay counts from. `on("event")` anchors on the first time the event happened, `last("event")` on the latest. `signup` is read from `user.createdAt`; `login` (every new session) and `email_verified` are recorded by the plugin itself. Anything else you record with `track`.
-- **Steps**: `step("36h" | "5d" | "2w" | "90m", { id, template, category?, preview? })`, in increasing delay order. Durations use `m`, `h`, `d`, `w`. Only the latest step that is due is sent: after a 10 day gap you get day 10, not day 5 then day 10.
+- **Steps**: `step("36h" | "5d" | "2w" | "90m", { id, template, category?, preview? })`, in increasing delay order (`preview`: the sample values of the admin, see [Admin](#admin)). Durations use `m`, `h`, `d`, `w`. Only the latest step that is due is sent: after a 10 day gap you get day 10, not day 5 then day 10.
 - **Step ids are explicit and stable.** The id is part of the dedupe key, so you can insert or remove a step without resending the others, but renaming an id (or a sequence id) resends that step to everyone still inside its grace window. Ids, sequence ids and event names match `/^[a-z0-9][a-z0-9_.-]{0,63}$/`; a sequence cannot be called `all` or `suppressed`. The plugin throws at startup otherwise.
 - **Dedupe key**: one email is `mode:sequence:step:user:anchor`, and `mode:sequence:step:organization:user:anchor` in an [organization sequence](#organizations).
 - **Grace** (default `"48h"`): a step due for longer than this is never sent. This is what prevents a blast to old users the first time you deploy. For history older than the plugin, call `auth.api.nudgeBackfill` once so `stopWhen` knows what happened before install (see [Events](#events); `rows: [{ userId, firstAt, lastAt, count }]`). `login` and `email_verified` are only recorded from the install on: if a sequence starts or stops on them, backfill `login` from your `session` table (one row per user: min and max `createdAt`, count) and `email_verified` from `user.updatedAt` of the verified users.
@@ -556,7 +586,7 @@ Tested against Postgres (PGlite) and SQLite (Node's `node:sqlite`, Node 22.5 or 
 
 ## API reference
 
-**Exports** of `better-nudge`: `nudge`, `sequence`, `step`, `on`, `last`, `escapeHtml`, `parseDuration`, `nudgeSchema`, `NUDGE_ERROR_CODES`, `ValidationError`, `validateSequences` and the types. `better-nudge/client`: `nudgeClient`. `better-nudge/providers`: the five senders and `resendWebhook`. `better-nudge/react`: `NudgeAdmin`, `NudgeSequences`, `NudgePlan`, `NudgeSends`, `NudgePerson`, `NudgeEmailPreview`, `NudgePreferences`, the hooks (`useNudgePreferences`, `useNudgeSequences`, `useNudgePlan`, `useNudgeSends`, `useNudgePerson`, `useNudgeEmailPreview`), `NudgeClientError`, `defaultLabels`, `frLabels`; `better-nudge/react/styles.css`.
+**Exports** of `better-nudge`: `nudge`, `sequence`, `step`, `on`, `last`, `escapeHtml`, `parseDuration`, `nudgeSchema`, `NUDGE_ERROR_CODES`, `ValidationError`, `validateSequences` and the types. `better-nudge/client`: `nudgeClient`. `better-nudge/providers`: the five senders and `resendWebhook`. `better-nudge/react`: `NudgeAdmin`, `NudgeSequences`, `NudgeEmails`, `NudgePlan`, `NudgeSends`, `NudgePerson`, `NudgeEmailPreview`, `NudgePreferences`, the hooks (`useNudgePreferences`, `useNudgeSequences`, `useNudgeEmails`, `useNudgePlan`, `useNudgeSends`, `useNudgePerson`, `useNudgeEmailPreview`), `NudgeClientError`, `defaultLabels`, `frLabels`; `better-nudge/react/styles.css`.
 
 **`auth.api` (server only)**: `nudgeRun()`, `nudgeTrack` (`userId` or `organizationId`), `nudgeBackfill`, `nudgeExportUser`, `nudgeSuppress`.
 

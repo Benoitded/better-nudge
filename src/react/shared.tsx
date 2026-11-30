@@ -7,7 +7,8 @@ import {
   useEffect,
   useState,
 } from "react";
-import type { Category, Duration, Mode, Plan, SendStatus } from "../types";
+import type { MarkedEmail } from "../marks";
+import type { Category, Duration, Mode, Plan, SendStatus, StepPreview } from "../types";
 import { frLabels } from "./fr";
 import { defaultLabels, type Labels } from "./labels";
 
@@ -27,6 +28,26 @@ type Result<T> = Promise<{
 }>;
 type When = string | Date;
 
+/** A trigger as the admin shows it; `custom` for a stop function. */
+export type RuleInfo = { kind: "first" | "last"; event: string } | { kind: "custom" };
+/** One UTC day of a sequence's sends ("YYYY-MM-DD"). */
+export interface DayInfo {
+  date: string;
+  /** False for a day the server could not count fully (its counts are 0); absent from an older server. */
+  counted?: boolean | undefined;
+  sent: number;
+  dryRun: number;
+  failed: number;
+}
+export interface StepInfo {
+  id: string;
+  after: Duration;
+  category: Category;
+  /** The step's sample values (its `preview` option). */
+  preview?: StepPreview | undefined;
+  /** The last 30 days, as the sequence's 30 day counts. */
+  counts?: { sent30d: number; dryRun30d: number; failed30d: number } | undefined;
+}
 export interface SequenceInfo {
   id: string;
   /** The sequence's `label` (default: its id). Optional: an older server does not send it. */
@@ -34,8 +55,30 @@ export interface SequenceInfo {
   description?: string | undefined;
   mode: Mode;
   source: "admin" | "config";
-  steps: { id: string; after: Duration; category: Category }[];
-  counts: { sent7d: number; sent30d: number; dryRun7d: number; failed7d: number };
+  scope?: "user" | "organization" | undefined;
+  /** Null when the sequence reads `candidates()`. */
+  start?: { kind: "first" | "last"; event: string } | null | undefined;
+  stopWhen?: RuleInfo[] | undefined;
+  stillEligible?: boolean | undefined;
+  /** An organization sequence's recipient roles, or "custom" for a function. */
+  recipients?: string[] | "custom" | undefined;
+  steps: StepInfo[];
+  /** 30 days are UTC days, today included. */
+  counts: {
+    sent30d: number;
+    dryRun30d?: number | undefined;
+    failed30d?: number | undefined;
+  };
+  /** The last 30 UTC days, oldest first, the last one the server's today; see `counted`. */
+  daily?: DayInfo[] | undefined;
+}
+export interface SequencesInfo {
+  sequences: SequenceInfo[];
+  /** Unsubscribe rows of the last 30 days still in place (a resubscribe deletes its row). */
+  unsubscribes30d?: number | undefined;
+  sendToUnverified?: boolean | undefined;
+  /** The `from` option. */
+  from?: string | undefined;
 }
 export interface SendInfo {
   id: string;
@@ -48,6 +91,12 @@ export interface SendInfo {
   subject: string;
   error?: string | null | undefined;
   createdAt: When;
+  anchor?: When | undefined;
+  sentAt?: When | null | undefined;
+  providerId?: string | null | undefined;
+  attempts?: number | undefined;
+  /** False once the row may not be tried again. */
+  retryable?: boolean | undefined;
   /** True for a row left `claimed` by a run that died mid-send. */
   stuck?: boolean | undefined;
   /** Set for an organization sequence; the name is null once the organization is gone. */
@@ -55,7 +104,7 @@ export interface SendInfo {
   organizationName?: string | null | undefined;
 }
 export interface UserInfo {
-  user: { id: string; email: string; name: string | null; createdAt: When };
+  user: { id: string; email: string; name: string | null; emailVerified?: boolean | undefined; createdAt: When };
   sends: SendInfo[];
   unsubscribes: { scope: string; reason: string | null; createdAt: When }[];
 }
@@ -71,23 +120,52 @@ export interface SendsQuery {
   to?: string;
   offset?: string;
   limit?: string;
+  /** "0" leaves out `statusCounts` (a page change). */
+  counts?: string;
 }
 export interface StepRef {
   sequence: string;
   /** The step id. */
   step: string;
+  /** A real person whose data fills the template; without it, the sample values. */
   userId?: string;
+  /** Overrides the step's sample values (ignored with userId). */
+  sample?: {
+    /** "" shows the template's fallback; leave it out for the step's own. */
+    name?: string;
+    data?: Record<string, unknown>;
+    organization?: { name?: string; slug?: string };
+  };
+  /** The locale the template receives. */
+  locale?: string;
+  /** Also answer `marked`: where each value went (preview only). */
+  marks?: boolean;
 }
+/** A rendered email. */
+export interface EmailInfo {
+  subject: string;
+  html?: string | undefined;
+  text?: string | undefined;
+  /** The `from` option, and the address a real send would go to (the admin's for sample values). */
+  from?: string | undefined;
+  to?: string | undefined;
+  /** With `marks`: where each value went, null for a field where they could not all be found. */
+  marked?: MarkedEmail | undefined;
+}
+/** The sends of a filter, by status ("stuck" is part of "claimed"). */
+export type StatusCounts = Record<SendStatus | "stuck", number>;
 
 /** Any client with the nudge admin routes: `createAuthClient({ plugins: [nudgeClient()] })` fits. */
 export interface NudgeAdminClient {
   nudge: {
     admin: {
-      sequences: () => Result<{ sequences: SequenceInfo[] }>;
+      sequences: () => Result<SequencesInfo>;
       mode: (body: { sequence: string; mode: Mode }) => Result<{ ok: true }>;
       plan: () => Result<Plan>;
-      sends: (args: { query: SendsQuery }) => Result<{ rows: SendInfo[]; total: number }>;
-      preview: (body: StepRef) => Result<{ subject: string; html?: string | undefined; text?: string | undefined }>;
+      sends: (args: {
+        query: SendsQuery;
+      }) => Result<{ rows: SendInfo[]; total: number; statusCounts?: StatusCounts | undefined }>;
+      preview: (body: StepRef) => Result<EmailInfo>;
       testSend: (body: StepRef) => Result<{ ok: true; id?: string | undefined }>;
       user: (args: { query: { email: string } }) => Result<UserInfo>;
       unsubscribe: (body: { userId: string; scope: string; subscribed: boolean }) => Result<{ ok: true }>;
@@ -115,6 +193,12 @@ export interface TabProps {
   now: Date;
   /** The BCP 47 tag dates and relative times are formatted with (undefined: the browser's). */
   locale: string | undefined;
+  /** Opens the Emails tab on a step; without it a step has no "Preview" (optional). */
+  openEmail?: ((ref: { sequence: string; step: string }) => void) | undefined;
+  /** The email the Emails tab shows first, "<sequence>.<step>" (optional). */
+  email?: string | undefined;
+  /** Called when the Emails tab shows another email, with its "<sequence>.<step>" (optional). */
+  onEmailChange?: ((email: string) => void) | undefined;
 }
 
 /** The error of a nudge call: the server's sentence as `message`, its stable `code` and HTTP `status` when known. */
@@ -146,11 +230,6 @@ export async function unwrap<T>(call: Result<T>): Promise<T> {
 }
 
 /**
- * Turns an unknown error into its message.
- * @param err - The error.
- * @returns The message.
- */
-/**
  * The organization an email was about, shown under its recipient; nothing for a person sequence.
  * @param id - The organization id (optional).
  * @param name - Its name, null once it is gone (optional).
@@ -175,6 +254,11 @@ export function OrganizationLine({
   );
 }
 
+/**
+ * Turns an unknown error into its message.
+ * @param err - The error.
+ * @returns The message.
+ */
 export const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 const asClientError = (err: unknown) =>
@@ -314,15 +398,101 @@ export function delayLabel(after: Duration, day: string): string {
   return hours >= 24 && Number.isInteger(hours / 24) ? `${day} ${hours / 24}` : `+${after}`;
 }
 
+/** The sequences and the plan, loaded once for every tab of the admin. */
+export interface AdminData {
+  sequences: NudgeQuery<SequencesInfo> & { setMode: (sequence: string, mode: Mode) => Promise<void> };
+  /** Null in a view that does not need it. */
+  plan: NudgeQuery<Plan> | null;
+}
+const AdminDataContext = createContext<AdminData | null>(null);
+/** @internal Shares the loaded sequences and plan with the tabs below. */
+export const AdminDataProvider = AdminDataContext.Provider;
+
 /**
- * Loads the sequences once to show their labels instead of their ids; an id stays as is until they arrive.
- * @param client - The admin client.
- * @returns The loaded sequences (empty while loading or on error) and `name(id)`.
+ * The sequences and plan the admin loaded once.
+ * @returns The data, the sequences' `name(id)` and `step(sequence, step)` lookups.
  */
-export function useSequenceNames(client: NudgeAdminClient) {
-  const { data } = useQuery(() => unwrap(client.nudge.admin.sequences()), [client]);
-  const list = data?.sequences ?? [];
-  return { list, name: (id: string) => list.find((s) => s.id === id)?.label ?? id };
+export function useAdminData() {
+  const data = useContext(AdminDataContext);
+  if (!data) throw new Error("better-nudge: a tab must be rendered inside NudgeAdmin or its standalone view");
+  const list = data.sequences.data?.sequences ?? [];
+  return {
+    ...data,
+    list,
+    name: (id: string) => list.find((s) => s.id === id)?.label ?? id,
+    find: (sequence: string, step: string) => {
+      const seq = list.find((s) => s.id === sequence);
+      return { seq, step: seq?.steps.find((st) => st.id === step) };
+    },
+  };
+}
+
+/**
+ * The form of a label for a count: "one|other" labels by Intl.PluralRules, others as they are.
+ * @param label - The label.
+ * @param n - The count (optional).
+ * @param locale - The BCP 47 tag of the plural rules (optional).
+ * @returns The form.
+ */
+const pluralForm = (label: string, n: unknown, locale?: string) => {
+  const [one, other] = label.split("|");
+  return other !== undefined && typeof n === "number" && new Intl.PluralRules(locale).select(n) !== "one" ? other : one;
+};
+
+/**
+ * Fills a label: picks the singular or plural form ("one|other"), then replaces each `{key}`.
+ * @param label - The label.
+ * @param values - The values; `n` picks the form (optional).
+ * @param locale - The BCP 47 tag of the plural rules (optional).
+ * @returns The text.
+ */
+export function fill(label: string, values: Record<string, string | number> = {}, locale?: string): string {
+  return pluralForm(label, values.n, locale).replace(/\{(\w+)\}/g, (m, k: string) =>
+    k in values ? String(values[k]) : m,
+  );
+}
+
+/**
+ * A label with its `{key}` values in bold, as React nodes.
+ * @param label - The label.
+ * @param values - The values; `n` picks the plural form.
+ * @param locale - The BCP 47 tag of the plural rules (optional).
+ * @returns The nodes.
+ */
+export function Fill({
+  label,
+  values,
+  locale,
+}: {
+  label: string;
+  values: Record<string, string | number>;
+  locale?: string | undefined;
+}) {
+  // split() with a capture group: the odd parts are the keys.
+  const parts = pluralForm(label, values.n, locale).split(/\{(\w+)\}/g);
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 && part in values ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one label never move.
+          <strong key={i}>{values[part]}</strong>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+/**
+ * How long a step waits, in words: "5 days", "36 hours", "5 jours".
+ * @param after - The step's delay.
+ * @param locale - The BCP 47 tag (optional).
+ * @returns The duration.
+ */
+export function durationText(after: Duration, locale?: string): string {
+  const unit = ({ m: "minute", h: "hour", d: "day", w: "week" } as const)[after.slice(-1) as "m" | "h" | "d" | "w"];
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(Number.parseFloat(after));
 }
 
 /**

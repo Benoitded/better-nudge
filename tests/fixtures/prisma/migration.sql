@@ -179,6 +179,12 @@ CREATE INDEX "nudgeSend_userId_sentAt_idx" ON "nudgeSend"("userId", "sentAt");
 CREATE INDEX "nudgeSend_createdAt_idx" ON "nudgeSend"("createdAt");
 
 -- CreateIndex
+CREATE INDEX "nudgeSend_sequence_createdAt_idx" ON "nudgeSend"("sequence", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "nudgeSend_status_createdAt_idx" ON "nudgeSend"("status", "createdAt");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "nudgeSend_key_uidx" ON "nudgeSend"("key");
 
 -- CreateIndex

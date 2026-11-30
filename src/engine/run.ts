@@ -234,14 +234,18 @@ const PLAN_ROWS = 500;
  * @returns The plan.
  */
 export async function planNudges(store: Store, opts: Resolved, now = new Date()): Promise<Plan> {
-  const plan: Plan = { rows: [], counts: {}, truncated: false, errors: {} };
+  const plan: Plan = { rows: [], counts: {}, stepCounts: {}, truncated: false, errors: {} };
   for (const seq of opts.sequences) {
     const counts: Plan["counts"][string] = {};
+    const byStep: Plan["stepCounts"][string] = {};
     plan.counts[seq.id] = counts;
+    plan.stepCounts[seq.id] = byStep;
     try {
       for await (const e of evaluate(store, opts, seq, now)) {
         const outcome = e.skip ?? "due";
         counts[outcome] = (counts[outcome] ?? 0) + 1;
+        const stepId = seq.steps[e.stepIndex].id;
+        byStep[stepId] = { ...byStep[stepId], [outcome]: (byStep[stepId]?.[outcome] ?? 0) + 1 };
         if (e.skip) continue;
         if (plan.rows.length === PLAN_ROWS) {
           plan.truncated = true;

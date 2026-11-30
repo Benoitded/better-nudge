@@ -149,6 +149,8 @@ CREATE INDEX "nudgeActivity_organizationId_idx" ON "nudge_activity" USING btree 
 CREATE UNIQUE INDEX "nudgeSend_key_uidx" ON "nudge_send" USING btree ("key");--> statement-breakpoint
 CREATE INDEX "nudgeSend_userId_sentAt_idx" ON "nudge_send" USING btree ("user_id","sent_at");--> statement-breakpoint
 CREATE INDEX "nudgeSend_createdAt_idx" ON "nudge_send" USING btree ("created_at");--> statement-breakpoint
+CREATE INDEX "nudgeSend_sequence_createdAt_idx" ON "nudge_send" USING btree ("sequence","created_at");--> statement-breakpoint
+CREATE INDEX "nudgeSend_status_createdAt_idx" ON "nudge_send" USING btree ("status","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "nudgeSetting_sequence_uidx" ON "nudge_setting" USING btree ("sequence");--> statement-breakpoint
 CREATE UNIQUE INDEX "nudgeUnsubscribe_key_uidx" ON "nudge_unsubscribe" USING btree ("key");--> statement-breakpoint
 CREATE INDEX "session_userId_idx" ON "session" USING btree ("user_id");--> statement-breakpoint

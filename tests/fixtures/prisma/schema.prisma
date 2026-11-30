@@ -122,6 +122,8 @@ model NudgeSend {
   @@unique([key], map: "nudgeSend_key_uidx")
   @@index([userId, sentAt], map: "nudgeSend_userId_sentAt_idx")
   @@index([createdAt], map: "nudgeSend_createdAt_idx")
+  @@index([sequence, createdAt], map: "nudgeSend_sequence_createdAt_idx")
+  @@index([status, createdAt], map: "nudgeSend_status_createdAt_idx")
   @@map("nudgeSend")
 }
 

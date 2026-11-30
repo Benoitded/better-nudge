@@ -1,9 +1,19 @@
 import { createAuthEndpoint, createAuthMiddleware, sessionMiddleware } from "better-auth/api";
 import type { DBAdapter } from "better-auth/types";
 import { planNudges } from "../engine/run";
+import { type MarkedEmail, type MarkInput, mapMarkers, markedHtml, withMarkers } from "../marks";
 import { renderTemplate, withTimeout } from "../render";
 import { createStore, type Store, stuckBefore } from "../store";
-import type { Mode, NudgeOptions, NudgeOrganization, NudgeUser, SendStatus } from "../types";
+import type {
+  Mode,
+  NudgeOptions,
+  NudgeOrganization,
+  NudgeUser,
+  SendStatus,
+  SequenceDef,
+  StepPreview,
+  TemplateContext,
+} from "../types";
 import { signUnsubscribe, unsubscribeUrl } from "../unsubscribe";
 import { userRecord } from "./preferences";
 import { refuse, resolveRequest, text } from "./shared";
@@ -12,6 +22,10 @@ const MODES: Mode[] = ["off", "dry_run", "live"];
 const STATUSES: SendStatus[] = ["claimed", "sent", "failed", "dry_run"];
 const DAY_MS = 86_400_000;
 const ADMIN_SENDS = 100;
+const DAYS = 30;
+// The last 30 days of a sequence are read at most this many rows (newest first), over all 30 days, not per day. Below
+// the cap the counts come from these rows; at the cap the older days are marked not counted and the totals are counted.
+const ROWS_CAP = 10_000;
 /** What an organization sequence's preview and test send render with: they are not about a real organization. */
 const SAMPLE_ORGANIZATION: NudgeOrganization = {
   id: "sample",
@@ -31,6 +45,104 @@ async function withOrganizationNames<R extends { organizationId?: string | null 
   const ids = rows.flatMap((r) => (r.organizationId ? [r.organizationId] : []));
   const orgs = ids.length ? await store.getOrganizations(ids) : new Map<string, NudgeOrganization>();
   return rows.map((r) => ({ ...r, organizationName: (r.organizationId && orgs.get(r.organizationId)?.name) || null }));
+}
+
+/** One UTC day of a sequence's sends. */
+export interface DayCounts {
+  /** "YYYY-MM-DD", UTC. */
+  date: string;
+  /** False for a day the capped read may have cut: its counts are 0, not shown. */
+  counted: boolean;
+  sent: number;
+  dryRun: number;
+  failed: number;
+}
+
+/**
+ * Counts a sequence's rows per UTC day over the last 30 days, today included. When the cap was reached, the day of
+ * the oldest row read may be partial: it and the days before it are marked not counted, never shown short.
+ * @param rows - The rows, newest first (`recentSends`).
+ * @param start - Midnight UTC of the first day.
+ * @param capped - True when the read hit the cap.
+ * @returns The 30 days, oldest first.
+ */
+export function dailyCounts(rows: { createdAt: Date | string; status: SendStatus }[], start: number, capped: boolean) {
+  const days: DayCounts[] = Array.from({ length: DAYS }, (_, i) => ({
+    date: new Date(start + i * DAY_MS).toISOString().slice(0, 10),
+    counted: true,
+    sent: 0,
+    dryRun: 0,
+    failed: 0,
+  }));
+  let oldest = DAYS;
+  for (const r of rows) {
+    const i = Math.floor((new Date(r.createdAt).getTime() - start) / DAY_MS);
+    if (i < 0 || i >= DAYS) continue;
+    oldest = Math.min(oldest, i);
+    const key =
+      r.status === "sent" ? "sent" : r.status === "dry_run" ? "dryRun" : r.status === "failed" ? "failed" : null;
+    if (key) days[i][key] += 1;
+  }
+  if (!capped) return days;
+  return days.map((d, i) => (i > oldest ? d : { ...d, counted: false, sent: 0, dryRun: 0, failed: 0 }));
+}
+
+/**
+ * Counts rows by status: the 30 day counts of a sequence, or of one step, read from the rows already loaded.
+ * @param rows - The rows.
+ * @returns `sent30d`, `dryRun30d` and `failed30d`.
+ */
+const countRows = (rows: { status: SendStatus }[]) => ({
+  sent30d: rows.filter((r) => r.status === "sent").length,
+  dryRun30d: rows.filter((r) => r.status === "dry_run").length,
+  failed30d: rows.filter((r) => r.status === "failed").length,
+});
+
+/**
+ * What the admin shows of a sequence's start and stop conditions: triggers by event, functions as "custom".
+ * @param s - The sequence.
+ * @returns `start` (null when it reads candidates()), `stopWhen`, `stillEligible` and the `recipients` roles.
+ */
+const rules = (s: SequenceDef) => ({
+  scope: s.scope,
+  start: s.start ? { kind: s.start.kind, event: s.start.event } : null,
+  stopWhen: s.stopWhen.map((w) =>
+    typeof w === "function" ? { kind: "custom" as const } : { kind: w.kind, event: w.event },
+  ),
+  stillEligible: Boolean(s.stillEligible),
+  ...(s.scope === "organization"
+    ? { recipients: typeof s.recipients === "function" ? ("custom" as const) : (s.recipients ?? ["owner"]) }
+    : {}),
+});
+
+/** The sample values of a preview: the step's own `preview`, then what the admin typed. */
+interface Sample {
+  name?: string | undefined;
+  data?: Record<string, unknown> | undefined;
+  organization?: { name?: string | undefined; slug?: string | undefined } | undefined;
+}
+
+/**
+ * Checks the `sample` of a preview or test send.
+ * @param v - The body's `sample`.
+ * @returns The sample values, or undefined.
+ * @throws INVALID_INPUT when a field has the wrong type.
+ */
+function readSample(v: unknown): Sample | undefined {
+  if (v === undefined || v === null) return undefined;
+  const isObject = (x: unknown): x is Record<string, unknown> =>
+    typeof x === "object" && x !== null && !Array.isArray(x);
+  if (!isObject(v)) throw refuse("INVALID_INPUT", "sample must be an object");
+  // An empty string is a name (the template's fallback shows); to use the step's own, leave the field out.
+  if (v.name !== undefined && typeof v.name !== "string") throw refuse("INVALID_INPUT", "sample.name must be a string");
+  if (v.data !== undefined && !isObject(v.data)) throw refuse("INVALID_INPUT", "sample.data must be an object");
+  const org = v.organization;
+  if (
+    org !== undefined &&
+    (!isObject(org) || [org.name, org.slug].some((x) => x !== undefined && typeof x !== "string"))
+  )
+    throw refuse("INVALID_INPUT", "sample.organization must be { name?, slug? } strings");
+  return v as Sample;
 }
 
 const int = (v: unknown, fallback: number, min: number, max: number) => {
@@ -62,10 +174,22 @@ export function adminEndpoints(options: NudgeOptions) {
     if (!isAdmin(ctx.context.session.user as unknown as NudgeUser)) throw refuse("FORBIDDEN");
   });
   const guard = { use: [sessionMiddleware, adminOnly] };
-  const previewBody = {} as { sequence: string; step: string; userId?: string };
+  const previewBody = {} as {
+    sequence: string;
+    step: string;
+    /** A real person whose data fills the template; without it, the sample values. */
+    userId?: string;
+    /** Overrides the step's `preview` values (ignored with userId). */
+    sample?: { name?: string; data?: Record<string, unknown>; organization?: { name?: string; slug?: string } };
+    /** The locale the template receives (default: the sample's, or the `locale` option for the person). */
+    locale?: string;
+    /** Also answer `marked`: where each value went (preview only). */
+    marks?: boolean;
+  };
 
   /**
-   * Renders one step for a user (the admin by default): the shared part of preview and test-send.
+   * Renders one step for a real user or with sample values: the shared part of preview and test-send. With `marks`,
+   * renders it a second time with a marker in place of each string value, to tell where each one went.
    * @param ctx - The endpoint context.
    * @param forTest - True for a test send: the unsubscribe link is signed for the admin who receives it, never for
    * the user whose data fills the template (default: false, optional).
@@ -81,19 +205,38 @@ export function adminEndpoints(options: NudgeOptions) {
     const seq = options.sequences.find((s) => s.id === body.sequence);
     const step = seq?.steps.find((s) => s.id === body.step);
     if (!seq || !step) throw refuse("UNKNOWN_STEP");
+    if (body.locale !== undefined && typeof body.locale !== "string")
+      throw refuse("INVALID_INPUT", "locale must be a string");
+    if (body.marks !== undefined && typeof body.marks !== "boolean")
+      throw refuse("INVALID_INPUT", "marks must be a boolean");
+    const sample = readSample(body.sample);
+    const defaults: StepPreview = step.preview ?? {};
     const admin = ctx.context.session.user as unknown as NudgeUser;
     const store = createStore(ctx.context.adapter);
-    let user = admin;
-    let data: Record<string, unknown> = step.preview ?? {};
+    let user: NudgeUser = { ...admin, name: sample?.name ?? defaults.name ?? admin.name };
+    let data: Record<string, unknown> = sample?.data ?? defaults.data ?? {};
+    let locale = (body.locale as string | undefined) || defaults.locale || options.locale?.(user);
     if (body.userId !== undefined) {
       const found = await store.getUser(text(body.userId, "userId"));
       if (!found) throw refuse("USER_NOT_FOUND");
       user = found;
+      data = defaults.data ?? {};
+      locale = (body.locale as string | undefined) || options.locale?.(user);
       if (seq.start && seq.scope === "user") {
         const last = (await store.getActivity(user.id, seq.start.event))?.lastData;
         if (last) data = last as Record<string, unknown>;
       }
     }
+    const organization =
+      seq.scope === "organization"
+        ? {
+            ...SAMPLE_ORGANIZATION,
+            ...(defaults.organization?.name ? { name: defaults.organization.name } : {}),
+            ...(defaults.organization?.slug ? { slug: defaults.organization.slug } : {}),
+            ...(sample?.organization?.name !== undefined ? { name: sample.organization.name } : {}),
+            ...(sample?.organization?.slug !== undefined ? { slug: sample.organization.slug } : {}),
+          }
+        : undefined;
     const opts = await resolveRequest(options, ctx);
     const unsubscribe =
       step.category === "marketing"
@@ -103,29 +246,64 @@ export function adminEndpoints(options: NudgeOptions) {
             await signUnsubscribe(opts.secret, forTest ? admin.id : user.id, seq.id),
           )
         : undefined;
-    try {
+    const anchor = new Date();
+    const render = async (
+      input: Pick<TemplateContext, "user" | "organization" | "data" | "unsubscribeUrl" | "appUrl">,
+    ) => {
       const controller = new AbortController();
       const rendering = renderTemplate(
         step,
         {
-          user,
-          ...(seq.scope === "organization" ? { organization: SAMPLE_ORGANIZATION } : {}),
-          data,
+          ...input,
           sequence: seq.id,
           step: step.id,
-          anchor: new Date(),
-          locale: options.locale?.(user),
-          unsubscribeUrl: unsubscribe,
-          appUrl: opts.appUrl,
+          anchor,
+          locale,
           signal: controller.signal,
         },
         options.render,
       );
-      const email = await withTimeout(rendering, opts.callbackTimeoutMs, "template timed out", controller);
-      return { email, admin, opts };
+      return withTimeout(rendering, opts.callbackTimeoutMs, "template timed out", controller);
+    };
+    let email: Awaited<ReturnType<typeof render>>;
+    try {
+      email = await render({ user, organization, data, unsubscribeUrl: unsubscribe, appUrl: opts.appUrl });
     } catch (err) {
       throw refuse("TEMPLATE_FAILED", err instanceof Error ? err.message : String(err));
     }
+    let marked: MarkedEmail | undefined;
+    if (body.marks && !forTest) {
+      // Its own try: a template may throw on a marker where it takes a value apart (new URL, new Date, split()[1]).
+      // The preview still shows, unmapped.
+      try {
+        const inputs: MarkInput[] = [];
+        const nonce = Math.random()
+          .toString(36)
+          .slice(2, 8)
+          .replace(/[^a-z0-9]/g, "a");
+        const mark = <T>(v: T, path: string) => withMarkers(v, path, inputs, nonce) as T;
+        const other = await render({
+          user: { ...user, name: mark(user.name, "user.name") },
+          organization: organization && {
+            ...organization,
+            name: mark(organization.name, "organization.name"),
+            slug: mark(organization.slug, "organization.slug"),
+          },
+          data: mark(data, "data"),
+          unsubscribeUrl: mark(unsubscribe, "unsubscribeUrl"),
+          appUrl: mark(opts.appUrl, "appUrl"),
+        });
+        const html = email.html && other.html ? mapMarkers(other.html, email.html, inputs) : null;
+        marked = {
+          subject: mapMarkers(other.subject, email.subject, inputs),
+          html: html && markedHtml(html),
+          text: email.text && other.text ? mapMarkers(other.text, email.text, inputs) : null,
+        };
+      } catch {
+        marked = { subject: null, html: null, text: null };
+      }
+    }
+    return { email, marked, admin, user, opts };
   }
 
   return {
@@ -133,14 +311,33 @@ export function adminEndpoints(options: NudgeOptions) {
       const store = createStore(ctx.context.adapter);
       const modes = await store.getModes();
       const now = Date.now();
-      const since = (days: number) => new Date(now - days * DAY_MS);
+      // The 30 days are UTC days, today included, so the daily bars add up to the 30 day counts.
+      const start = Math.floor(now / DAY_MS) * DAY_MS - (DAYS - 1) * DAY_MS;
+      const since30 = new Date(start);
       const sequences = await Promise.all(
         options.sequences.map(async (s) => {
-          const [sent7d, sent30d, dryRun7d, failed7d] = await Promise.all([
-            store.countSends(s.id, "sent", since(7)),
-            store.countSends(s.id, "sent", since(30)),
-            store.countSends(s.id, "dry_run", since(7)),
-            store.countSends(s.id, "failed", since(7)),
+          // One read per sequence; the counts come from its rows unless it hit the cap, then from count() queries.
+          const recent = await store.recentSends(s.id, since30, ROWS_CAP);
+          const capped = recent.length === ROWS_CAP;
+          const counted = (step?: string) =>
+            capped
+              ? Promise.all(
+                  (["sent", "dry_run", "failed"] as const).map((status) =>
+                    store.countSends(s.id, status, since30, step),
+                  ),
+                ).then(([sent30d, dryRun30d, failed30d]) => ({ sent30d, dryRun30d, failed30d }))
+              : countRows(step === undefined ? recent : recent.filter((r) => r.step === step));
+          const [counts, steps] = await Promise.all([
+            counted(),
+            Promise.all(
+              s.steps.map(async (st) => ({
+                id: st.id,
+                after: st.after,
+                category: st.category,
+                preview: st.preview ?? {},
+                counts: await counted(st.id),
+              })),
+            ),
           ]);
           return {
             id: s.id,
@@ -148,12 +345,20 @@ export function adminEndpoints(options: NudgeOptions) {
             ...(s.description === undefined ? {} : { description: s.description }),
             mode: modes[s.id] ?? s.mode,
             source: s.id in modes ? ("admin" as const) : ("config" as const),
-            steps: s.steps.map((st) => ({ id: st.id, after: st.after, category: st.category })),
-            counts: { sent7d, sent30d, dryRun7d, failed7d },
+            ...rules(s),
+            steps,
+            counts,
+            daily: dailyCounts(recent, start, capped),
           };
         }),
       );
-      return { sequences };
+      const scopes = ["all", ...options.sequences.map((s) => s.id)];
+      return {
+        sequences,
+        unsubscribes30d: await store.countUnsubscribesSince(since30, scopes),
+        sendToUnverified: Boolean(options.sendToUnverified),
+        from: options.from,
+      };
     }),
 
     nudgeAdminSetMode: createAuthEndpoint(
@@ -182,21 +387,45 @@ export function adminEndpoints(options: NudgeOptions) {
         method: "GET",
         ...guard,
         metadata: {
-          $Infer: { query: {} as { sequence?: string; status?: string; to?: string; offset?: string; limit?: string } },
+          $Infer: {
+            query: {} as {
+              sequence?: string;
+              status?: string;
+              to?: string;
+              offset?: string;
+              limit?: string;
+              /** "0" leaves out `statusCounts`: a page change, whose counts the caller already holds. */
+              counts?: string;
+            },
+          },
         },
       },
       async (ctx) => {
         const q = (ctx.query ?? {}) as Record<string, string | undefined>;
-        if (q.status && !STATUSES.includes(q.status as SendStatus)) throw refuse("INVALID_INPUT", "invalid status");
+        if (q.status && q.status !== "stuck" && !STATUSES.includes(q.status as SendStatus))
+          throw refuse("INVALID_INPUT", "invalid status");
         const store = createStore(ctx.context.adapter);
-        const { rows, total } = await store.listSends({
-          sequence: q.sequence || undefined,
-          status: (q.status || undefined) as SendStatus | undefined,
-          to: q.to || undefined,
-          offset: int(q.offset, 0, 0, Number.MAX_SAFE_INTEGER),
-          limit: int(q.limit, 50, 1, 200),
-        });
-        return { rows: markStuck(await withOrganizationNames(store, rows)), total };
+        const before = stuckSince();
+        const base = { sequence: q.sequence || undefined, to: q.to || undefined };
+        const stuck = q.status === "stuck";
+        const withCounts = q.counts !== "0";
+        const [{ rows, total }, counts, stuckCount] = await Promise.all([
+          store.listSends({
+            ...base,
+            status: stuck ? "claimed" : ((q.status || undefined) as SendStatus | undefined),
+            before: stuck ? before : undefined,
+            offset: int(q.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+            limit: int(q.limit, 50, 1, 200),
+          }),
+          withCounts ? store.countSendsByStatus(base) : null,
+          withCounts ? store.countSendRows({ ...base, status: "claimed", before }) : 0,
+        ]);
+        return {
+          rows: markStuck(await withOrganizationNames(store, rows)),
+          total,
+          // The same filters but the status: what each status filter would list ("stuck" is part of "claimed").
+          ...(counts ? { statusCounts: { ...counts, stuck: stuckCount } } : {}),
+        };
       },
     ),
 
@@ -244,7 +473,10 @@ export function adminEndpoints(options: NudgeOptions) {
     nudgeAdminPreview: createAuthEndpoint(
       "/nudge/admin/preview",
       { method: "POST", ...guard, metadata: { $Infer: { body: previewBody } } },
-      async (ctx) => (await build(ctx)).email,
+      async (ctx) => {
+        const { email, marked, user, opts } = await build(ctx);
+        return { ...email, from: opts.from, to: user.email, ...(marked ? { marked } : {}) };
+      },
     ),
 
     nudgeAdminTestSend: createAuthEndpoint(

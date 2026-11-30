@@ -11,6 +11,7 @@ import {
   type NudgeAdminClient,
   NudgeClientError,
   NudgeEmailPreview,
+  NudgeEmails,
   NudgePerson,
   NudgePlan,
   NudgePreferences,
@@ -19,17 +20,26 @@ import {
   type NudgeSendsFilters,
   NudgeSequences,
   useNudgeEmailPreview,
+  useNudgeEmails,
   useNudgePerson,
   useNudgePlan,
   useNudgePreferences,
   useNudgeSends,
   useNudgeSequences,
 } from "../src/react";
-import { ago, delayLabel } from "../src/react/shared";
+import { DEFAULT_PALETTE, fieldLabel, frameHtml } from "../src/react/EmailsTab";
+import { ago, delayLabel, fill } from "../src/react/shared";
 
 const NOW = new Date("2026-11-28T12:00:00Z");
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString();
 const ok = <T,>(data: T) => Promise.resolve({ data, error: null });
+const day = (date: string, sent = 0, dryRun = 0, failed = 0, counted = true) => ({
+  date,
+  counted,
+  sent,
+  dryRun,
+  failed,
+});
 
 const sequences = [
   {
@@ -38,18 +48,46 @@ const sequences = [
     description: "Day 5 to 10",
     mode: "dry_run" as const,
     source: "config" as const,
+    scope: "user" as const,
+    start: { kind: "first" as const, event: "signup" },
+    stopWhen: [{ kind: "first" as const, event: "first_search" }, { kind: "custom" as const }],
     steps: [
-      { id: "5d", after: "5d" as const, category: "marketing" as const },
-      { id: "10d", after: "10d" as const, category: "transactional" as const },
+      {
+        id: "5d",
+        after: "5d" as const,
+        category: "marketing" as const,
+        preview: {
+          name: "Sam",
+          data: { city: "Lyon", count: 3, trialEnds: "Friday" },
+          labels: { city: "City of the search" },
+        },
+        counts: { sent30d: 30, dryRun30d: 0, failed30d: 2 },
+      },
+      {
+        id: "10d",
+        after: "10d" as const,
+        category: "transactional" as const,
+        counts: { sent30d: 10, dryRun30d: 0, failed30d: 0 },
+      },
     ],
-    counts: { sent7d: 12, sent30d: 40, dryRun7d: 3, failed7d: 1 },
+    counts: { sent30d: 40, dryRun30d: 3, failed30d: 2 },
+    // The server's 30 days, oldest first; it could not count the two oldest in full.
+    daily: [
+      day("2026-10-30", 0, 0, 0, false),
+      day("2026-10-31", 0, 0, 0, false),
+      ...Array.from({ length: 26 }, (_, i) => day(`2026-11-${String(i + 1).padStart(2, "0")}`)),
+      day("2026-11-27", 3),
+      day("2026-11-28", 5, 0, 1),
+    ],
   },
   {
     id: "paused_search",
     mode: "off" as const,
     source: "admin" as const,
+    start: null,
+    stopWhen: [],
     steps: [{ id: "48h", after: "48h" as const, category: "marketing" as const }],
-    counts: { sent7d: 0, sent30d: 0, dryRun7d: 0, failed7d: 0 },
+    counts: { sent30d: 0 },
   },
 ];
 
@@ -85,25 +123,39 @@ const sendRow = (over: Record<string, unknown>) => ({
   ...over,
 });
 
+const emptyPlan = { rows: [], counts: {}, stepCounts: {}, truncated: false, errors: {} };
+const statusCounts = { sent: 0, dry_run: 0, failed: 0, claimed: 0, stuck: 0 };
+
 function fakeClient(over: Record<string, ReturnType<typeof vi.fn>> = {}) {
   const admin = {
-    sequences: vi.fn(() => ok({ sequences })),
+    sequences: vi.fn(() => ok({ sequences, unsubscribes30d: 2, sendToUnverified: false, from: "Acme <hi@acme.test>" })),
     mode: vi.fn(() => ok({ ok: true as const })),
-    plan: vi.fn(() => ok({ rows: [], counts: {}, truncated: false, errors: {} })),
-    sends: vi.fn(() => ok({ rows: [], total: 0 })),
-    preview: vi.fn(() => ok({ subject: "Welcome aboard", html: "<p>Hi Ada</p>", text: "Hi Ada" })),
-    testSend: vi.fn(() => ok({ ok: true as const, id: "e1" })),
+    plan: vi.fn(() => ok(emptyPlan)),
+    sends: vi.fn(() => ok({ rows: [], total: 0, statusCounts })),
+    preview: vi.fn((_body: unknown) =>
+      ok({
+        subject: "Welcome aboard",
+        html: "<p>Hi Ada</p>",
+        text: "Hi Ada",
+        from: "Acme <hi@acme.test>",
+        to: "me@acme.test",
+      }),
+    ),
+    testSend: vi.fn((_body: unknown) => ok({ ok: true as const, id: "e1" })),
+    unsubscribe: vi.fn((_body: unknown) => ok({ ok: true as const })),
     ...over,
   };
   return { nudge: { admin } } as unknown as NudgeAdminClient & { nudge: { admin: typeof admin } };
 }
 
-/** The pressed option of a mode group, by its label. */
-const modeOf = (group: HTMLElement) =>
-  within(group)
-    .getAllByRole("button")
-    .find((b) => b.getAttribute("aria-pressed") === "true")?.textContent;
-const modeButton = (group: HTMLElement, name: string) => within(group).getByRole("button", { name });
+/** The row of a sequence in the ledger. */
+const ledgerRow = async (name: string) => (await screen.findAllByText(name))[0].closest("li") as HTMLElement;
+/** Opens the mode menu of a sequence and returns it. */
+const openMode = async (name: string) => {
+  const row = await ledgerRow(name);
+  fireEvent.click(within(row).getByRole("button", { expanded: false, name: /Live|Dry run|Off/ }));
+  return within(row).getByRole("group", { name: `Mode: ${name}` });
+};
 
 afterEach(() => {
   cleanup();
@@ -117,88 +169,275 @@ describe("NudgeAdmin", () => {
     expect(typeof real.nudge.admin.sequences).toBe("function");
   });
 
-  it("renders sequences with their name, mode and steps", async () => {
-    render(<NudgeAdmin client={fakeClient()} now={NOW} />);
-    expect(modeOf(await screen.findByLabelText("Mode: welcome"))).toBe("Dry run");
-    expect(modeOf(screen.getByLabelText("Mode: paused_search"))).toBe("Off");
-    expect(screen.getByText("Welcome series")).toBeTruthy();
-    expect(screen.getByText("Day 5 to 10")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Day 5\s*5d$/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Day 10\s*10d\s*Transactional$/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Day 2\s*48h$/ })).toBeTruthy();
+  it("the ledger: a summary from real counts, a row per sequence with its days, sent, stopped now, failed and mode", async () => {
+    const client = fakeClient({
+      plan: vi.fn(() =>
+        ok({ ...emptyPlan, counts: { welcome: { due: 4, stopped: 7 }, paused_search: {} }, stepCounts: {} }),
+      ),
+    });
+    // The admin's clock is past midnight UTC, the server's last day is still the 28th: the bars follow the server.
+    render(<NudgeAdmin client={client} now={new Date("2026-11-29T00:30:00Z")} />);
+    const summary = (await screen.findByText(/emails sent in the last 30 days/)).closest("p") as HTMLElement;
+    expect(summary.textContent).toBe(
+      "40 emails sent in the last 30 days. 3 recorded as dry runs. Right now 7 are held back because the person already acted. 2 unsubscribes in the last 30 days.",
+    );
+    // welcome is a dry run: its 4 due would be recorded, not sent, so the header counts none of them.
+    expect(await screen.findByText("0 due at the next run")).toBeTruthy();
+    const welcome = await ledgerRow("Welcome series");
+    expect(within(welcome).getByText("Day 5 to 10")).toBeTruthy();
+    expect(within(welcome).getByText("Sent:").parentElement?.textContent).toBe("Sent: 40");
+    expect(within(welcome).getByText("Stopped now:").parentElement?.textContent).toBe("Stopped now: 7");
+    expect(within(welcome).getByText("Failed:").parentElement?.textContent).toBe("Failed: 2");
+    // 30 slots, the last today; a day the server left out has no bar, and hovering says why.
+    const chart = within(welcome).getByRole("img");
+    expect(chart.getAttribute("aria-label")).toBe("Last 30 days: 8 sent, 0 dry runs, 1 failed, 2 days not counted");
+    const slots = chart.querySelectorAll(".nudge-spark-slot");
+    expect(slots).toHaveLength(30);
+    expect(chart.querySelectorAll(".nudge-spark-gap")).toHaveLength(2);
+    fireEvent.mouseEnter(slots[29]);
+    expect(within(chart).getByText("Today")).toBeTruthy();
+    expect(within(chart).getByText("5 sent, 1 failed")).toBeTruthy();
+    fireEvent.mouseEnter(slots[0]);
+    expect(
+      within(chart).getByText("Not counted: over 10,000 emails in 30 days, only the newest 10,000 are read"),
+    ).toBeTruthy();
+    // An off sequence has no "stopped now": the plan does not evaluate it.
+    const paused = await ledgerRow("paused_search");
+    expect(within(paused).getByText("Stopped now:").parentElement?.textContent).toBe("Stopped now: –");
   });
 
-  it("choosing live asks for inline confirmation before calling setMode", async () => {
-    const client = fakeClient();
+  it("a row opens on its steps: subject, counts, due now, Preview to the Emails tab, Send test, and its rules", async () => {
+    const client = fakeClient({
+      plan: vi.fn(() =>
+        ok({ ...emptyPlan, counts: { welcome: { due: 1 } }, stepCounts: { welcome: { "5d": { due: 1 } } } }),
+      ),
+    });
     render(<NudgeAdmin client={client} now={NOW} />);
-    fireEvent.click(modeButton(await screen.findByLabelText("Mode: welcome"), "Live"));
-    expect(screen.getByText("Go live? Real emails will be sent.")).toBeTruthy();
-    expect(modeOf(screen.getByLabelText("Mode: welcome"))).toBe("Dry run");
-    expect(client.nudge.admin.mode).not.toHaveBeenCalled();
+    const row = await ledgerRow("Welcome series");
+    // The table renders no subject: each step's is rendered once its sequence opens.
+    expect(client.nudge.admin.preview).not.toHaveBeenCalled();
+    const toggle = within(row).getByRole("button", { name: /Welcome series/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const steps = await within(row).findAllByText("Welcome aboard");
+    expect(steps).toHaveLength(2);
+    expect(client.nudge.admin.preview).toHaveBeenCalledTimes(2);
+    // Closed and opened again: the subjects come from the session's cache.
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(await within(row).findAllByText("Welcome aboard")).toHaveLength(2);
+    expect(client.nudge.admin.preview).toHaveBeenCalledTimes(2);
+    const first = (await within(row).findAllByText("Welcome aboard"))[0].closest("li") as HTMLElement;
+    expect(within(first).getByText("Day 5")).toBeTruthy();
+    expect(within(first).getByText("30 sent")).toBeTruthy();
+    // A dry run sends nothing: the step says what the next run would record.
+    expect(within(first).getByText("1 would be recorded")).toBeTruthy();
+    expect(within(first).getByText("2 failed")).toBeTruthy();
+    expect(within(row).getByText("at signup")).toBeTruthy();
+    expect(within(row).getByText("on first_search or on a custom condition")).toBeTruthy();
+    expect(within(row).getByText("Marketing and transactional steps")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByText("Go live? Real emails will be sent.")).toBeNull();
-    expect(client.nudge.admin.mode).not.toHaveBeenCalled();
-
-    fireEvent.click(modeButton(screen.getByLabelText("Mode: welcome"), "Live"));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-    expect(client.nudge.admin.mode).toHaveBeenCalledWith({ sequence: "welcome", mode: "live" });
-    await vi.waitFor(() => expect(modeOf(screen.getByLabelText("Mode: welcome"))).toBe("Live"));
-  });
-
-  it("the mode changes only on a click, Space or Enter: arrow keys and the current mode change nothing", async () => {
-    const client = fakeClient();
-    render(<NudgeAdmin client={client} now={NOW} />);
-    const group = await screen.findByLabelText("Mode: welcome");
-    for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"]) {
-      fireEvent.keyDown(modeButton(group, "Dry run"), { key });
-      fireEvent.keyDown(modeButton(group, "Off"), { key });
-    }
-    fireEvent.click(modeButton(group, "Dry run"));
-    expect(client.nudge.admin.mode).not.toHaveBeenCalled();
-    expect(screen.queryByText("Go live? Real emails will be sent.")).toBeNull();
-    // Buttons: the browser turns Space and Enter into a click.
-    expect(modeButton(group, "Off").tagName).toBe("BUTTON");
-    expect(modeButton(group, "Off").getAttribute("type")).toBe("button");
-    expect(group.tagName).toBe("FIELDSET");
-  });
-
-  it("choosing off calls setMode without confirmation", async () => {
-    const client = fakeClient();
-    render(<NudgeAdmin client={client} now={NOW} />);
-    fireEvent.click(modeButton(await screen.findByLabelText("Mode: welcome"), "Off"));
-    expect(client.nudge.admin.mode).toHaveBeenCalledWith({ sequence: "welcome", mode: "off" });
-    await vi.waitFor(() => expect(modeOf(screen.getByLabelText("Mode: welcome"))).toBe("Off"));
-  });
-
-  it("clicking a step renders the preview in a script-free iframe sized to the email, and the subject", async () => {
-    const client = fakeClient();
-    render(<NudgeAdmin client={client} now={NOW} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Day 5/ }));
-    expect(await screen.findByText("Welcome aboard")).toBeTruthy();
-    const frame = screen.getByTitle("Email preview") as HTMLIFrameElement;
-    // Same origin only so its height can be read: no scripts, forms or navigation.
-    expect(frame.getAttribute("sandbox")).toBe("allow-same-origin");
-    expect(frame.getAttribute("srcdoc")).toBe("<p>Hi Ada</p>");
-    const fakeDoc = (height: number) =>
-      Object.defineProperty(frame, "contentDocument", {
-        configurable: true,
-        value: { documentElement: { scrollHeight: height } },
-      });
-    fakeDoc(530);
-    fireEvent.load(frame);
-    await waitFor(() => expect(frame.style.height).toBe("530px"));
-    fakeDoc(5000);
-    fireEvent.load(frame);
-    await waitFor(() => expect(frame.style.height).toBe("800px"));
-    expect(client.nudge.admin.preview).toHaveBeenCalledWith({ sequence: "welcome", step: "5d" });
-
-    fireEvent.click(screen.getByRole("button", { name: "Send me a test" }));
-    expect(await screen.findByText("Test sent")).toBeTruthy();
+    fireEvent.click(within(first).getByRole("button", { name: "Send test" }));
+    expect(await within(first).findByText("Test sent")).toBeTruthy();
     expect(client.nudge.admin.testSend).toHaveBeenCalledWith({ sequence: "welcome", step: "5d" });
+
+    fireEvent.click(within(first).getByRole("button", { name: "Preview" }));
+    expect(screen.getByRole("tab", { name: "Emails" }).getAttribute("aria-selected")).toBe("true");
+    expect(window.location.search).toBe("?nudgeTab=emails&email=welcome.5d");
+    const picker = await screen.findByRole("group", { name: "Emails" });
+    expect(within(picker).getByRole("button", { pressed: true }).textContent).toBe("Welcome series · Day 5");
   });
 
-  it("plan tab shows the counts per sequence, the rows due, dry-run rows and the truncation note", async () => {
+  it("the mode menu: buttons with aria-expanded, Escape closes it, arrow keys change nothing, live asks first", async () => {
+    const client = fakeClient();
+    render(<NudgeAdmin client={client} now={NOW} />);
+    const row = await ledgerRow("Welcome series");
+    const trigger = within(row).getByRole("button", { name: "Dry run" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const menu = within(row).getByRole("group", { name: "Mode: Welcome series" });
+    const items = within(menu).getAllByRole("button");
+    expect(items.map((b) => b.textContent)).toEqual([
+      "OffNothing is evaluated or sent",
+      "Dry runRecords what would go, sends nothing",
+      "LiveSends for real at each run",
+    ]);
+    expect(items.map((b) => b.getAttribute("type"))).toEqual(["button", "button", "button"]);
+    expect(items[1].getAttribute("aria-pressed")).toBe("true");
+    for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"]) fireEvent.keyDown(items[1], { key });
+    expect(client.nudge.admin.mode).not.toHaveBeenCalled();
+    fireEvent.keyDown(items[0], { key: "Escape" });
+    expect(within(row).queryByRole("group")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    // Escape closes it wherever the focus is, like a click away.
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(within(row).queryByRole("group")).toBeNull();
+
+    // Picking the current mode changes nothing; Live asks above the ledger first.
+    fireEvent.click(within(await openMode("Welcome series")).getByRole("button", { name: /^Dry run/ }));
+    expect(client.nudge.admin.mode).not.toHaveBeenCalled();
+    fireEvent.click(within(await openMode("Welcome series")).getByRole("button", { name: /^Live/ }));
+    expect(screen.getByText("Turn on Welcome series? Real emails go out from the next run.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(client.nudge.admin.mode).not.toHaveBeenCalled();
+    fireEvent.click(within(await openMode("Welcome series")).getByRole("button", { name: /^Live/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Go live" }));
+    expect(client.nudge.admin.mode).toHaveBeenCalledWith({ sequence: "welcome", mode: "live" });
+    await vi.waitFor(() => expect(within(row).getByRole("button", { name: "Live" })).toBeTruthy());
+    // The plan reloads: due counts depend on the mode.
+    await vi.waitFor(() => expect(client.nudge.admin.plan).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(within(await openMode("Welcome series")).getByRole("button", { name: /^Off/ }));
+    expect(client.nudge.admin.mode).toHaveBeenLastCalledWith({ sequence: "welcome", mode: "off" });
+  });
+
+  it("the playground renders sample values from the step's preview, edits them, and sends a test with them", async () => {
+    const client = fakeClient();
+    window.history.replaceState(null, "", "/?nudgeTab=emails&email=welcome.5d");
+    render(<NudgeAdmin client={client} now={NOW} />);
+    expect(await screen.findByTitle("Email preview")).toBeTruthy();
+    expect(client.nudge.admin.preview).toHaveBeenLastCalledWith({
+      sequence: "welcome",
+      step: "5d",
+      marks: true,
+      sample: { data: { city: "Lyon", count: 3, trialEnds: "Friday" }, name: "Sam" },
+    });
+    // Only the string fields the step declares are offered, by their label or their key in words.
+    expect((screen.getByLabelText("City of the search") as HTMLInputElement).value).toBe("Lyon");
+    expect((screen.getByLabelText("Trial ends") as HTMLInputElement).value).toBe("Friday");
+    expect(screen.queryByLabelText("Count")).toBeNull();
+    expect(screen.getByText("5 days after signup")).toBeTruthy();
+    expect(screen.getByText("Marketing, with an unsubscribe link")).toBeTruthy();
+    expect(screen.getByText(/To me@acme\.test/)).toBeTruthy();
+
+    const testButton = () => screen.getByRole("button", { name: "Send me a test" }) as HTMLButtonElement;
+    await vi.waitFor(() => expect(testButton().disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText("City of the search"), { target: { value: "Nantes" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Language"), { target: { value: "fr" } });
+    // Until the typing settles and renders, a test would not be what the screen shows.
+    expect(testButton().disabled).toBe(true);
+    await vi.waitFor(() =>
+      expect(client.nudge.admin.preview).toHaveBeenLastCalledWith({
+        sequence: "welcome",
+        step: "5d",
+        marks: true,
+        locale: "fr",
+        sample: { data: { city: "Nantes", count: 3, trialEnds: "Friday" }, name: "" },
+      }),
+    );
+    await vi.waitFor(() => expect(testButton().disabled).toBe(false));
+    fireEvent.click(testButton());
+    expect(await screen.findByText("Sent to me@acme.test")).toBeTruthy();
+    expect(client.nudge.admin.testSend).toHaveBeenLastCalledWith({
+      sequence: "welcome",
+      step: "5d",
+      locale: "fr",
+      sample: { data: { city: "Nantes", count: 3, trialEnds: "Friday" }, name: "" },
+    });
+
+    // Another email renders at once with its own values, and the URL follows.
+    fireEvent.click(screen.getByRole("button", { name: "Welcome series · Day 10" }));
+    expect(window.location.search).toBe("?nudgeTab=emails&email=welcome.10d");
+    await vi.waitFor(() =>
+      expect(client.nudge.admin.preview).toHaveBeenLastCalledWith({
+        sequence: "welcome",
+        step: "10d",
+        marks: true,
+        locale: "fr",
+        sample: { data: {} },
+      }),
+    );
+  });
+
+  it("the playground renders for a real person once found, on a phone width, values highlighted or named", async () => {
+    const marked = {
+      subject: [{ text: "Hi " }, { text: "Ada", path: "user.name" }],
+      html: '<p>Hi <span data-nudge-var="user.name">Ada</span></p>',
+      text: null,
+    };
+    const preview = vi.fn((_body: unknown) =>
+      ok({ subject: "Hi Ada", html: "<p>Hi Ada</p>", from: "hi@acme.test", to: "ada@example.com", marked }),
+    );
+    const user = vi.fn((_args: unknown) =>
+      ok({
+        user: { id: "u1", email: "ada@example.com", name: "Ada", createdAt: hoursAgo(500) },
+        sends: [],
+        unsubscribes: [],
+      }),
+    );
+    const client = fakeClient({ preview, user });
+    render(<NudgeEmails client={client} now={NOW} email="welcome.5d" />);
+    await screen.findByTitle("Email preview");
+    fireEvent.click(screen.getByRole("button", { name: "A real person" }));
+    expect((screen.getByRole("button", { name: "Send me a test" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    await vi.waitFor(() =>
+      expect(preview).toHaveBeenLastCalledWith({ sequence: "welcome", step: "5d", marks: true, userId: "u1" }),
+    );
+
+    const frame = () => screen.getByTitle("Email preview") as HTMLIFrameElement;
+    await vi.waitFor(() =>
+      expect(frame().getAttribute("srcdoc")).toContain('<span data-nudge-var="user.name">Ada</span>'),
+    );
+    expect(frame().getAttribute("sandbox")).toBe("allow-same-origin");
+    expect(screen.getByTitle("{user.name}").textContent).toBe("Ada");
+    fireEvent.click(screen.getByRole("button", { name: "Variables" }));
+    expect(frame().getAttribute("srcdoc")).toContain('<span data-nudge-var="user.name">{user.name}</span>');
+    expect(screen.getByTitle("{user.name}").textContent).toBe("{user.name}");
+    fireEvent.click(screen.getByRole("button", { name: "Phone" }));
+    expect(frame().className).toContain("nudge-frame--phone");
+  });
+
+  it("frameHtml keeps the email as is without marks, and adds its highlight at the end with them", () => {
+    expect(frameHtml("<p>x</p>", null, "values")).toBe("<p>x</p>");
+    const html = frameHtml('<!doctype html><p><span data-nudge-var="data.city">Lyon</span></p>', "", "values");
+    expect(html.startsWith("<!doctype html>")).toBe(true);
+    const named = frameHtml("<p>x</p>", '<p><span data-nudge-var="data.city">Lyon</span></p>', "variables");
+    expect(named.startsWith('<p><span data-nudge-var="data.city">{data.city}</span></p><style>')).toBe(true);
+    // The highlight takes the admin's colours, each mark with its own text colour; unstyled adds no style.
+    const dark = { mark: "#4d4012", fg: "#ededed", varFg: "#c4b5fd", varBg: "#2e2152" };
+    expect(frameHtml("<p>x</p>", '<p><span data-nudge-var="a">b</span></p>', "values", dark)).toContain(
+      "background:#4d4012;color:#ededed",
+    );
+    expect(frameHtml("<p>x</p>", '<p><span data-nudge-var="a">b</span></p>', "variables", dark)).toContain(
+      "color:#c4b5fd;background:#2e2152",
+    );
+    expect(frameHtml("<p>x</p>", "<p>y</p>", "values", null)).toBe("<p>y</p>");
+    expect(frameHtml("<p>x</p>", "<p>y</p>", "values")).toContain(DEFAULT_PALETTE.mark);
+  });
+
+  it("the frame's highlight reads the admin's CSS variables, and none under unstyled", async () => {
+    const marked = { subject: null, html: '<p><span data-nudge-var="user.name">Ada</span></p>', text: null };
+    const preview = vi.fn(() => ok({ subject: "Hi", html: "<p>Ada</p>", marked }));
+    const frame = () => screen.getByTitle("Email preview").getAttribute("srcdoc") as string;
+    const { container } = render(<NudgeEmails client={fakeClient({ preview })} now={NOW} colorScheme="dark" />);
+    await screen.findByTitle("Email preview");
+    // What the stylesheet's dark scheme sets (happy-dom has no stylesheet here).
+    const root = container.querySelector(".nudge-emails") as HTMLElement;
+    root.style.setProperty("--nudge-mark", "#4d4012");
+    root.style.setProperty("--nudge-fg", "#ededed");
+    fireEvent.click(screen.getByRole("button", { name: "Desktop" }));
+    await vi.waitFor(() => expect(frame()).toContain("background:#4d4012;color:#ededed"));
+    cleanup();
+    render(<NudgeEmails client={fakeClient({ preview })} now={NOW} unstyled />);
+    await screen.findByTitle("Email preview");
+    expect(frame()).not.toContain("<style>");
+  });
+
+  it("fieldLabel puts a key in words unless the step names it", () => {
+    expect(fieldLabel("city")).toBe("City");
+    expect(fieldLabel("trialEnds")).toBe("Trial ends");
+    expect(fieldLabel("first_name")).toBe("First name");
+    expect(fieldLabel("appURL")).toBe("App URL");
+    expect(fieldLabel("city", { city: "City of the search" })).toBe("City of the search");
+  });
+
+  it("plan tab: a summary sentence, the counts per sequence, the rows due, dry-run rows and the truncation note", async () => {
     const client = fakeClient({
       plan: vi.fn(() =>
         ok({
@@ -207,6 +446,7 @@ describe("NudgeAdmin", () => {
             planRow({ email: "bob@example.com", userId: "u2", mode: "dry_run" }),
           ],
           counts: { welcome: { due: 2, unsubscribed: 4 }, paused_search: {}, broken: {} },
+          stepCounts: {},
           truncated: true,
           errors: { broken: "crm down" },
         }),
@@ -218,65 +458,139 @@ describe("NudgeAdmin", () => {
     expect(within(ada).getByText("Will send")).toBeTruthy();
     const bob = screen.getByText("bob@example.com").closest("tr") as HTMLElement;
     expect(within(bob).getByText("Dry run")).toBeTruthy();
-    // One column per reason some sequence has, the same in every row; names replace ids once the sequences load.
+    // welcome is in dry run: its 2 due are dry runs.
+    expect(screen.getByText(/emails due live/).textContent).toBe(
+      "0 emails due live and 2 in dry run, if the run started now. Nothing here sends anything.",
+    );
     const summary = screen.getAllByRole("table")[0];
     expect(
       within(summary)
         .getAllByRole("columnheader")
         .map((c) => c.textContent),
     ).toEqual(["Sequence", "Due", "Unsubscribed"]);
-    const welcome = (await within(summary).findByText("Welcome series")).closest("tr") as HTMLElement;
+    const welcome = within(summary).getByText("Welcome series").closest("tr") as HTMLElement;
     expect(
       within(welcome)
         .getAllByRole("cell")
         .map((c) => c.textContent),
     ).toEqual(["2", "4"]);
-    const paused = within(summary).getByText("paused_search").closest("tr") as HTMLElement;
-    expect(
-      within(paused)
-        .getAllByRole("cell")
-        .map((c) => c.textContent),
-    ).toEqual(["0", "0"]);
     expect(screen.getByRole("alert").textContent).toBe("crm down");
     expect(screen.getByText("Showing the first 500 emails due.")).toBeTruthy();
   });
 
-  it("stuck sends are labelled", async () => {
-    const client = fakeClient({
-      sends: vi.fn(() =>
-        ok({
-          rows: [
-            sendRow({ id: "a", to: "old@example.com", status: "claimed", stuck: true, createdAt: hoursAgo(2) }),
-            sendRow({ id: "b", to: "new@example.com", status: "claimed", stuck: false, createdAt: hoursAgo(0.5) }),
-            sendRow({ id: "c", to: "bad@example.com", status: "failed", error: "provider said no" }),
-          ],
-          total: 3,
-        }),
-      ),
-    });
+  it("sent tab: rows by day, status filter with counts, search by address, and the detail of a refused send", async () => {
+    const sends = vi.fn((_args: unknown) =>
+      ok({
+        rows: [
+          sendRow({ id: "a", to: "old@example.com", status: "claimed", stuck: true, createdAt: hoursAgo(2) }),
+          sendRow({ id: "b", to: "new@example.com", status: "claimed", stuck: false, createdAt: hoursAgo(0.5) }),
+          sendRow({
+            id: "c",
+            userId: "u9",
+            to: "bad@example.com",
+            status: "failed",
+            error: "550 no mailbox",
+            sentAt: null,
+          }),
+          sendRow({ id: "d", to: "ok@example.com", createdAt: hoursAgo(30), providerId: "re_1" }),
+        ],
+        total: 4,
+        statusCounts: { sent: 1, dry_run: 0, failed: 1, claimed: 2, stuck: 1 },
+      }),
+    );
+    const client = fakeClient({ sends });
     render(<NudgeAdmin client={client} now={NOW} defaultTab="sends" />);
-    const old = (await screen.findByText("old@example.com")).closest("tr") as HTMLElement;
-    expect(within(old).getByText("Stuck")).toBeTruthy();
-    const fresh = screen.getByText("new@example.com").closest("tr") as HTMLElement;
-    expect(within(fresh).getByText("Sending")).toBeTruthy();
-    const bad = screen.getByText("bad@example.com").closest("tr") as HTMLElement;
-    expect(within(bad).getByTitle("provider said no")).toBeTruthy();
-    expect(client.nudge.admin.sends).toHaveBeenCalledWith({ query: { offset: "0", limit: "50" } });
+    expect(await screen.findByRole("heading", { name: /^Today/ })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^Today/ }).textContent).toBe("Today0 sent, 2 to check");
+    expect(screen.getByRole("heading", { name: /^Yesterday/ }).textContent).toBe("Yesterday1 sent");
+    const filter = screen.getByRole("group", { name: "Status" });
+    expect(
+      within(filter)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["All4", "Sent1", "Dry run0", "Failed1", "Stuck1"]);
+    expect(
+      within(screen.getByText("old@example.com").closest("button") as HTMLElement).getByText("Stuck"),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByText("new@example.com").closest("button") as HTMLElement).getByText("Sending"),
+    ).toBeTruthy();
+    expect(sends).toHaveBeenCalledWith({ query: { offset: "0", limit: "50" } });
+
+    fireEvent.click(screen.getByText("bad@example.com"));
+    const detail = screen.getByRole("complementary");
+    // The focus moves to the panel's heading.
+    expect(document.activeElement).toBe(within(detail).getByRole("heading", { level: 3 }));
+    expect(within(detail).getByText("Refused: 550 no mailbox")).toBeTruthy();
+    expect(within(detail).getByText("Not retried")).toBeTruthy();
+    expect(within(detail).getByText("1 of 3")).toBeTruthy();
+    fireEvent.click(within(detail).getByRole("button", { name: "Suppress this address" }));
+    expect(client.nudge.admin.unsubscribe).toHaveBeenCalledWith({
+      userId: "u9",
+      scope: "suppressed",
+      subscribed: false,
+    });
+    expect(await within(detail).findByRole("button", { name: "Suppressed" })).toBeTruthy();
+    fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("complementary")).toBeNull();
+    // Back on the row it came from.
+    expect(document.activeElement).toBe(screen.getByText("bad@example.com").closest("button"));
+
+    // A stuck send never stored its subject: a note says so, never the step id.
+    fireEvent.click(screen.getByText("old@example.com"));
+    expect(screen.getByText(/never resends in doubt/)).toBeTruthy();
+    // Escape closes the panel.
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByText("old@example.com").closest("button"));
+
+    // A status filter keeps the counts it has: same sequence and address, no recount.
+    fireEvent.click(within(filter).getByRole("button", { name: /^Stuck/ }));
+    await vi.waitFor(() =>
+      expect(sends).toHaveBeenLastCalledWith({ query: { status: "stuck", offset: "0", limit: "50", counts: "0" } }),
+    );
+    expect(within(filter).getByRole("button", { name: /^Stuck/ }).textContent).toBe("Stuck1");
+    fireEvent.change(screen.getByPlaceholderText("Search by email"), { target: { value: "old@" } });
+    await vi.waitFor(() =>
+      expect(sends).toHaveBeenLastCalledWith({ query: { status: "stuck", to: "old@", offset: "0", limit: "50" } }),
+    );
   });
 
-  it("sends tab filters by status and pages by 50", async () => {
-    const client = fakeClient({ sends: vi.fn(() => ok({ rows: [sendRow({})], total: 120 })) });
+  it("sent tab pages by 50", async () => {
+    const client = fakeClient({ sends: vi.fn(() => ok({ rows: [sendRow({})], total: 120, statusCounts })) });
     render(<NudgeAdmin client={client} now={NOW} defaultTab="sends" />);
     expect(await screen.findByText("1-50 of 120")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByText("51-100 of 120")).toBeTruthy();
-    expect(client.nudge.admin.sends).toHaveBeenLastCalledWith({ query: { offset: "50", limit: "50" } });
+    expect(client.nudge.admin.sends).toHaveBeenLastCalledWith({ query: { offset: "50", limit: "50", counts: "0" } });
+  });
 
-    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "failed" } });
-    expect(await screen.findByText("1-50 of 120")).toBeTruthy();
-    expect(client.nudge.admin.sends).toHaveBeenLastCalledWith({
-      query: { status: "failed", offset: "0", limit: "50" },
-    });
+  it("sent tab: a stuck send without a subject says so in the list and the panel; a refusal stays on its send", async () => {
+    const sends = vi.fn((_args: unknown) =>
+      ok({
+        rows: [
+          sendRow({ id: "a", step: "tips", subject: "", status: "claimed", stuck: true, to: "stuck@example.com" }),
+          sendRow({ id: "b", userId: "u2", status: "failed", to: "x@example.com", retryable: false }),
+          sendRow({ id: "c", userId: "u3", status: "failed", to: "y@example.com", retryable: false }),
+        ],
+        total: 3,
+        statusCounts,
+      }),
+    );
+    const unsubscribe = vi.fn((_body: unknown) => Promise.resolve({ data: null, error: { message: "boom" } }));
+    render(<NudgeAdmin client={fakeClient({ sends, unsubscribe })} now={NOW} defaultTab="sends" />);
+    const note = "Subject not recorded (the run stopped before sending)";
+    const row = (await screen.findByText("stuck@example.com")).closest("button") as HTMLElement;
+    expect(within(row).getByText(note)).toBeTruthy();
+    expect(within(row).queryByText("tips")).toBeNull();
+    fireEvent.click(row);
+    expect(within(screen.getByRole("complementary")).getByRole("heading", { level: 3 }).textContent).toBe(note);
+
+    fireEvent.click(screen.getByText("x@example.com"));
+    fireEvent.click(screen.getByRole("button", { name: "Suppress this address" }));
+    expect(await within(screen.getByRole("complementary")).findByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByText("y@example.com"));
+    expect(within(screen.getByRole("complementary")).queryByRole("alert")).toBeNull();
   });
 
   it("api error shows the message", async () => {
@@ -297,15 +611,61 @@ describe("NudgeAdmin", () => {
     render(<NudgeAdmin client={fakeClient()} now={NOW} labels={{ sequences: "Séquences" }} />);
     expect(screen.getByRole("tab", { name: "Séquences" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Sequences" })).toBeNull();
-    await screen.findByLabelText("Mode: welcome");
+    await ledgerRow("Welcome series");
   });
 
-  it("reads step delays as days when they are whole days", () => {
+  it("reads step delays as days when they are whole days, and fills plural labels", () => {
     expect(delayLabel("5d", "Day")).toBe("Day 5");
     expect(delayLabel("48h", "Day")).toBe("Day 2");
     expect(delayLabel("2w", "Jour")).toBe("Jour 14");
     expect(delayLabel("36h", "Day")).toBe("+36h");
     expect(delayLabel("30m", "Day")).toBe("+30m");
+    expect(fill("{n} dry run|{n} dry runs", { n: 1 })).toBe("1 dry run");
+    expect(fill("{n} dry run|{n} dry runs", { n: 0 })).toBe("0 dry runs");
+    expect(fill("{n} simulé|{n} simulés", { n: 0 }, "fr")).toBe("0 simulé");
+    expect(fill("Turn on {name}?", { name: "Tips" })).toBe("Turn on Tips?");
+  });
+
+  it("loads the plan only once a tab shows it, shares it, and reloads it once however many modes change", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const plan = vi.fn(() => ok(emptyPlan));
+    const client = fakeClient({ plan });
+    window.history.replaceState(null, "", "/?nudgeTab=sends");
+    render(<NudgeAdmin client={client} now={NOW} />);
+    await screen.findByText("Nothing yet");
+    fireEvent.click(screen.getByRole("tab", { name: "Emails" }));
+    await screen.findByTitle("Email preview");
+    expect(plan).not.toHaveBeenCalled();
+    // No count in the header before the plan is loaded.
+    expect(screen.queryByText(/due at the next run/)).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Next run" }));
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("0 due at the next run")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Sequences" }));
+    await ledgerRow("Welcome series");
+    expect(plan).toHaveBeenCalledTimes(1);
+
+    // Three mode changes while the plan reloads: one more plan after it, not three.
+    plan.mockImplementation(() => new Promise((r) => (answer = r)) as never);
+    for (const mode of [/^Off/, /^Dry run/, /^Off/]) {
+      fireEvent.click(within(await openMode("Welcome series")).getByRole("button", { name: mode }));
+      await vi.waitFor(() => expect(client.nudge.admin.mode).toHaveBeenLastCalledWith(expect.any(Object)));
+    }
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledTimes(2));
+    await act(async () => answer({ data: emptyPlan, error: null }));
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledTimes(3));
+    await act(async () => answer({ data: emptyPlan, error: null }));
+    expect(plan).toHaveBeenCalledTimes(3);
+  });
+
+  it("the header counts only what live sequences would send", async () => {
+    const live = sequences.map((s) => (s.id === "welcome" ? { ...s, mode: "live" as const } : s));
+    const client = fakeClient({
+      sequences: vi.fn(() => ok({ sequences: live })),
+      plan: vi.fn(() => ok({ ...emptyPlan, counts: { welcome: { due: 4 }, paused_search: { due: 9 } } })),
+    });
+    render(<NudgeAdmin client={client} now={NOW} />);
+    expect(await screen.findByText("4 due at the next run")).toBeTruthy();
   });
 
   it("syncs the tab with ?nudgeTab=", async () => {
@@ -432,16 +792,22 @@ describe("NudgePreferences", () => {
 
 describe("People tab", () => {
   const record = {
-    user: { id: "u1", email: "ada@example.com", name: "Ada", createdAt: hoursAgo(500) },
+    user: { id: "u1", email: "ada@example.com", name: "Ada Lovelace", emailVerified: true, createdAt: hoursAgo(500) },
     activity: [],
     sends: [sendRow({}), sendRow({ id: "s2", status: "claimed", stuck: true, subject: "Stuck one" })],
-    unsubscribes: [{ scope: "digest", reason: "user", createdAt: hoursAgo(5) }],
+    unsubscribes: [
+      { scope: "paused_search", reason: "user", createdAt: hoursAgo(5) },
+      { scope: "gone", reason: "admin", createdAt: hoursAgo(6) },
+    ],
+  };
+  const find = () => {
+    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
   };
 
-  it("finds a user by email, resubscribes a scope and exports JSON", async () => {
+  it("finds a person: who they are, their emails, what they receive with per-sequence actions, and the JSON export", async () => {
     const user = vi.fn((_args: unknown) => ok(record));
-    const unsubscribe = vi.fn((_body: unknown) => ok({ ok: true as const }));
-    const client = fakeClient({ user, unsubscribe });
+    const client = fakeClient({ user });
     const create = vi.fn(() => "blob:x");
     const revoke = vi.fn();
     vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: create, revokeObjectURL: revoke }));
@@ -452,17 +818,37 @@ describe("People tab", () => {
     });
     try {
       render(<NudgeAdmin client={client} now={NOW} defaultTab="people" />);
-      fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
-      fireEvent.click(screen.getByRole("button", { name: "Find" }));
-      expect(await screen.findByText("Ada")).toBeTruthy();
+      find();
+      expect(await screen.findByRole("heading", { name: "Ada Lovelace" })).toBeTruthy();
+      expect(screen.getByText("AL")).toBeTruthy();
+      expect(screen.getByText(/ada@example\.com · Signed up/).textContent).toMatch(/· Verified$/);
       expect(user).toHaveBeenCalledWith({ query: { email: "ada@example.com" } });
       expect(screen.getByText("Stuck")).toBeTruthy();
+      expect(screen.getAllByText("Welcome series · Day 5 · Nov 28, 2026")).toHaveLength(2);
 
-      fireEvent.click(screen.getByRole("button", { name: "Resubscribe" }));
-      expect(unsubscribe).toHaveBeenCalledWith({ userId: "u1", scope: "digest", subscribed: true });
-      await vi.waitFor(() => expect(user).toHaveBeenCalledTimes(2));
+      const receives = screen.getByRole("heading", { name: "Receives" }).parentElement as HTMLElement;
+      expect(within(receives).getByText(/^Unsubscribed by the person, /)).toBeTruthy();
+      fireEvent.click(within(receives).getByRole("button", { name: "Unsubscribe: Welcome series" }));
+      expect(client.nudge.admin.unsubscribe).toHaveBeenCalledWith({
+        userId: "u1",
+        scope: "welcome",
+        subscribed: false,
+      });
+      fireEvent.click(within(receives).getByRole("button", { name: "Resubscribe: paused_search" }));
+      expect(client.nudge.admin.unsubscribe).toHaveBeenLastCalledWith({
+        userId: "u1",
+        scope: "paused_search",
+        subscribed: true,
+      });
+      // A sequence the config no longer has can still be resubscribed.
+      fireEvent.click(within(receives).getByRole("button", { name: "Resubscribe: gone" }));
+      expect(client.nudge.admin.unsubscribe).toHaveBeenLastCalledWith({
+        userId: "u1",
+        scope: "gone",
+        subscribed: true,
+      });
+      await vi.waitFor(() => expect(user.mock.calls.length).toBeGreaterThan(1));
 
-      expect(screen.getByText("By the person")).toBeTruthy();
       fireEvent.click(await screen.findByRole("button", { name: "Export JSON" }));
       expect(create).toHaveBeenCalledTimes(1);
       expect(attached).toBe(true);
@@ -481,23 +867,23 @@ describe("People tab", () => {
     const user = vi.fn((_args: unknown) => ok(record));
     const unsubscribe = vi.fn((_body: unknown) => ok({ ok: true as const }));
     render(<NudgeAdmin client={fakeClient({ user, unsubscribe })} now={NOW} defaultTab="people" />);
-    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    find();
     fireEvent.click(await screen.findByRole("button", { name: "Unsubscribe from all" }));
     expect(unsubscribe).toHaveBeenLastCalledWith({ userId: "u1", scope: "all", subscribed: false });
     await vi.waitFor(() => expect(user).toHaveBeenCalledTimes(2));
 
     fireEvent.click(await screen.findByRole("button", { name: "Suppress" }));
     expect(unsubscribe).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(/Nothing will be sent to it, transactional emails included/)).toBeTruthy();
+    expect(screen.getByText(/Suppress ada@example\.com\? Nothing will be sent/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Suppress" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    const bar = screen.getByText(/Suppress ada@example\.com\?/).parentElement as HTMLElement;
+    fireEvent.click(within(bar).getByRole("button", { name: "Suppress" }));
     expect(unsubscribe).toHaveBeenLastCalledWith({ userId: "u1", scope: "suppressed", subscribed: false });
   });
 
-  it("hides the actions already taken", async () => {
+  it("a suppressed person: blocked everywhere, no per-sequence action, the suppression can be lifted", async () => {
     const done = {
       ...record,
       unsubscribes: [
@@ -505,19 +891,37 @@ describe("People tab", () => {
         { scope: "suppressed", reason: "bounce", createdAt: hoursAgo(4) },
       ],
     };
-    render(<NudgeAdmin client={fakeClient({ user: vi.fn(() => ok(done)) })} now={NOW} defaultTab="people" />);
-    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: "Find" }));
-    expect(await screen.findAllByRole("button", { name: "Resubscribe" })).toHaveLength(2);
+    const client = fakeClient({ user: vi.fn(() => ok(done)) });
+    render(<NudgeAdmin client={client} now={NOW} defaultTab="people" />);
+    find();
+    expect(await screen.findAllByText("Blocked, address suppressed")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Unsubscribe from all" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Suppress" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Unsubscribe:/ })).toBeNull();
+    // Lifting asks first, like suppressing: writing again to a refused address hurts the sender's reputation.
+    fireEvent.click(screen.getByRole("button", { name: "Lift suppression" }));
+    expect(client.nudge.admin.unsubscribe).not.toHaveBeenCalled();
+    const bar = screen.getByText(/^Lift the suppression of ada@example\.com\?.*sender reputation\.$/)
+      .parentElement as HTMLElement;
+    fireEvent.click(within(bar).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(/^Lift the suppression/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Lift suppression" }));
+    fireEvent.click(
+      within(screen.getByText(/^Lift the suppression/).parentElement as HTMLElement).getByRole("button", {
+        name: "Lift suppression",
+      }),
+    );
+    expect(client.nudge.admin.unsubscribe).toHaveBeenCalledWith({
+      userId: "u1",
+      scope: "suppressed",
+      subscribed: true,
+    });
   });
 
   it("shows the error when nobody matches", async () => {
     const user = vi.fn((_args: unknown) => Promise.resolve({ data: null, error: { message: "user not found" } }));
     render(<NudgeAdmin client={fakeClient({ user })} now={NOW} defaultTab="people" />);
-    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "x@example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    find();
     expect((await screen.findByRole("alert")).textContent).toBe("user not found");
   });
 });
@@ -525,7 +929,7 @@ describe("People tab", () => {
 describe("locale", () => {
   it("relative times use Intl with the locale prop", async () => {
     const client = fakeClient({
-      plan: vi.fn(() => ok({ rows: [planRow({ dueAt: hoursAgo(3) })], counts: {}, truncated: false, errors: {} })),
+      plan: vi.fn(() => ok({ ...emptyPlan, rows: [planRow({ dueAt: hoursAgo(3) })] })),
     });
     render(<NudgeAdmin client={client} now={NOW} defaultTab="plan" locale="fr" />);
     expect(await screen.findByText("il y a 3 heures")).toBeTruthy();
@@ -572,7 +976,7 @@ describe("headless hooks", () => {
     const { result, rerender } = renderHook((f: NudgeSendsFilters) => useNudgeSends(client, f), {
       initialProps: { status: "failed" } as NudgeSendsFilters,
     });
-    await waitFor(() => expect(result.current.data).toEqual({ rows: [], total: 0 }));
+    await waitFor(() => expect(result.current.data).toEqual({ rows: [], total: 0, statusCounts }));
     expect(client.nudge.admin.sends).toHaveBeenLastCalledWith({
       query: { offset: "0", limit: "50", status: "failed" },
     });
@@ -584,6 +988,20 @@ describe("headless hooks", () => {
     );
     act(() => result.current.reload());
     await waitFor(() => expect(client.nudge.admin.sends).toHaveBeenCalledTimes(3));
+    // A page or status change keeps the status counts it has; reload() counts again.
+    rerender({ sequence: "welcome", offset: 60, limit: 10, status: "sent" });
+    await waitFor(() =>
+      expect(client.nudge.admin.sends).toHaveBeenLastCalledWith({
+        query: { offset: "60", limit: "10", sequence: "welcome", status: "sent", counts: "0" },
+      }),
+    );
+    expect(result.current.data?.statusCounts).toEqual(statusCounts);
+    act(() => result.current.reload());
+    await waitFor(() =>
+      expect(client.nudge.admin.sends).toHaveBeenLastCalledWith({
+        query: { offset: "60", limit: "10", sequence: "welcome", status: "sent" },
+      }),
+    );
   });
 
   it("useNudgePerson looks a person up, then acts on them and reloads", async () => {
@@ -740,6 +1158,66 @@ describe("headless hooks", () => {
     await act(() => result.current.sendTest());
     expect(client.nudge.admin.testSend).toHaveBeenCalledWith({ sequence: "welcome", step: "5d" });
   });
+
+  it("useNudgeEmailPreview sends sample values, locale and marks, loads again only when one changes, and tests without marks", async () => {
+    const client = fakeClient();
+    const { result, rerender } = renderHook(
+      ({ city }) =>
+        useNudgeEmailPreview(client, {
+          sequence: "welcome",
+          step: "5d",
+          sample: { name: "Zoé", data: { city } },
+          locale: "fr",
+          marks: true,
+          userId: undefined,
+        }),
+      { initialProps: { city: "Lyon" } },
+    );
+    await waitFor(() => expect(result.current.data?.subject).toBe("Welcome aboard"));
+    expect(client.nudge.admin.preview).toHaveBeenCalledWith({
+      sequence: "welcome",
+      step: "5d",
+      sample: { name: "Zoé", data: { city: "Lyon" } },
+      locale: "fr",
+      marks: true,
+    });
+    // A new object with the same values is the same request.
+    rerender({ city: "Lyon" });
+    expect(client.nudge.admin.preview).toHaveBeenCalledTimes(1);
+    rerender({ city: "Nantes" });
+    await waitFor(() => expect(client.nudge.admin.preview).toHaveBeenCalledTimes(2));
+    await act(() => result.current.sendTest());
+    expect(client.nudge.admin.testSend).toHaveBeenCalledWith({
+      sequence: "welcome",
+      step: "5d",
+      sample: { name: "Zoé", data: { city: "Nantes" } },
+      locale: "fr",
+    });
+  });
+
+  it("useNudgeEmails lists every step with its sequence, under a <sequence>.<step> key", async () => {
+    const client = fakeClient();
+    const { result } = renderHook(() => useNudgeEmails(client));
+    await waitFor(() => expect(result.current.data?.emails).toHaveLength(3));
+    expect(result.current.data?.emails.map((e) => e.key)).toEqual(["welcome.5d", "welcome.10d", "paused_search.48h"]);
+    expect(result.current.data?.emails[0].step.preview).toMatchObject({
+      name: "Sam",
+      data: { city: "Lyon", count: 3 },
+    });
+  });
+
+  it("useNudgeSends suppresses a recipient by user id", async () => {
+    const client = fakeClient();
+    const { result } = renderHook(() => useNudgeSends(client, { status: "stuck" }));
+    await waitFor(() => expect(result.current.data?.statusCounts).toEqual(statusCounts));
+    expect(client.nudge.admin.sends).toHaveBeenCalledWith({ query: { status: "stuck", offset: "0", limit: "50" } });
+    await act(() => result.current.suppress("u9"));
+    expect(client.nudge.admin.unsubscribe).toHaveBeenCalledWith({
+      userId: "u9",
+      scope: "suppressed",
+      subscribed: false,
+    });
+  });
 });
 
 describe("standalone views and unstyled", () => {
@@ -747,14 +1225,31 @@ describe("standalone views and unstyled", () => {
     [root, ...root.querySelectorAll("*")].flatMap((e) => [...e.classList]).filter((c) => c.startsWith("nudge-"));
 
   it("each tab renders on its own", async () => {
-    render(<NudgeSequences client={fakeClient()} now={NOW} />);
+    const sequencesOnly = fakeClient();
+    render(<NudgeSequences client={sequencesOnly} now={NOW} />);
     expect(await screen.findByText("Welcome series")).toBeTruthy();
+    // Without onPreview a step has no "Preview"; with it, the click is handed over.
+    fireEvent.click(screen.getByRole("button", { name: /Welcome series/ }));
+    await screen.findAllByText("Welcome aboard");
+    expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
+    cleanup();
+    const onPreview = vi.fn();
+    render(<NudgeSequences client={fakeClient()} now={NOW} onPreview={onPreview} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Welcome series/ }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Preview" }))[1]);
+    expect(onPreview).toHaveBeenCalledWith({ sequence: "welcome", step: "10d" });
     cleanup();
     render(<NudgePlan client={fakeClient()} now={NOW} />);
     expect(await screen.findByText("Nothing yet")).toBeTruthy();
     cleanup();
-    render(<NudgeSends client={fakeClient()} now={NOW} />);
-    expect(await screen.findByLabelText("Status")).toBeTruthy();
+    // The views that do not need the plan never compute it.
+    const sendsOnly = fakeClient();
+    render(<NudgeSends client={sendsOnly} now={NOW} />);
+    expect(await screen.findByRole("group", { name: "Status" })).toBeTruthy();
+    expect(sendsOnly.nudge.admin.plan).not.toHaveBeenCalled();
+    cleanup();
+    render(<NudgeEmails client={fakeClient()} now={NOW} />);
+    expect(await screen.findByTitle("Email preview")).toBeTruthy();
     cleanup();
     render(<NudgePerson client={fakeClient()} now={NOW} locale="fr" />);
     expect(screen.getByRole("button", { name: frLabels.find })).toBeTruthy();
@@ -769,9 +1264,12 @@ describe("standalone views and unstyled", () => {
     expect(classes(styled.container)).toContain("nudge-admin");
     cleanup();
     const bare = render(<NudgeAdmin client={fakeClient()} now={NOW} unstyled />);
-    await screen.findByText("Welcome series");
-    fireEvent.click(screen.getByRole("button", { name: /^Day 5\s*5d$/ }));
-    await screen.findByText("Welcome aboard");
+    fireEvent.click(await screen.findByRole("button", { name: /Welcome series/ }));
+    await screen.findAllByText("Welcome aboard");
+    fireEvent.click(screen.getByRole("tab", { name: "Emails" }));
+    await screen.findByTitle("Email preview");
+    fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
+    await screen.findByText("Nothing yet");
     expect(classes(bare.container)).toEqual([]);
     cleanup();
     const prefsRoot = render(<NudgePreferences client={prefsClient().client} unstyled />);

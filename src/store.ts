@@ -49,6 +49,15 @@ export interface SendPatch {
   to?: string;
 }
 export type Store = ReturnType<typeof createStore>;
+/** The filters of the send history; `before` keeps the rows created before a date (the stuck ones). */
+export interface SendFilters {
+  sequence?: string | undefined;
+  status?: SendStatus | undefined;
+  /** Part of the recipient address. */
+  to?: string | undefined;
+  before?: Date | undefined;
+}
+const STATUSES: SendStatus[] = ["claimed", "sent", "failed", "dry_run"];
 
 export const MAX_ATTEMPTS = 3;
 const BATCH = 500;
@@ -165,11 +174,15 @@ export function createStore(adapter: DBAdapter) {
     return changed > 0;
   };
 
-  const sendFilters = (f: { sequence?: string; status?: SendStatus; to?: string }) =>
+  const sendFilters = (f: SendFilters) =>
     [
       f.sequence === undefined ? null : eq("sequence", f.sequence),
       f.status === undefined ? null : eq("status", f.status),
-      f.to === undefined ? null : eq("to", f.to),
+      // Part of the address, in any case. shortcut: a `%` or `_` typed in it is a LIKE wildcard on the Kysely and
+      // Drizzle adapters (they take no ESCAPE clause, SQLite has no default one), so it can only widen the match;
+      // escape it once Better Auth's `contains` does.
+      f.to === undefined ? null : ({ field: "to", operator: "contains", value: f.to, mode: "insensitive" } as Where),
+      f.before === undefined ? null : ({ field: "createdAt", operator: "lt", value: f.before } as Where),
     ].filter((w): w is Where => w !== null);
 
   return {
@@ -555,7 +568,7 @@ export function createStore(adapter: DBAdapter) {
     },
 
     /** One page of sends, newest first, with the total for the same filters. */
-    async listSends(f: { sequence?: string; status?: SendStatus; to?: string; offset: number; limit: number }) {
+    async listSends(f: SendFilters & { offset: number; limit: number }) {
       const where = sendFilters(f);
       const [rows, total] = await Promise.all([
         adapter.findMany<SendRow>({
@@ -570,10 +583,54 @@ export function createStore(adapter: DBAdapter) {
       return { rows, total };
     },
 
-    countSends(sequence: string, status: SendStatus, since: Date) {
+    /** The send rows of a sequence (of one step with `step`) in a status, created since a date. */
+    countSends(sequence: string, status: SendStatus, since: Date, step?: string) {
       return adapter.count({
         model: "nudgeSend",
-        where: [eq("sequence", sequence), eq("status", status), { field: "createdAt", operator: "gte", value: since }],
+        where: [
+          eq("sequence", sequence),
+          ...(step === undefined ? [] : [eq("step", step)]),
+          eq("status", status),
+          { field: "createdAt", operator: "gte", value: since },
+        ],
+      });
+    },
+
+    /** The rows matching the filters. */
+    countSendRows(f: SendFilters) {
+      return adapter.count({ model: "nudgeSend", where: sendFilters(f) });
+    },
+
+    /** The rows matching the filters (sequence, part of the address, created before), by status. */
+    async countSendsByStatus(f: Omit<SendFilters, "status">) {
+      const counts = await Promise.all(
+        STATUSES.map((status) => adapter.count({ model: "nudgeSend", where: sendFilters({ ...f, status }) })),
+      );
+      return Object.fromEntries(STATUSES.map((status, i) => [status, counts[i]])) as Record<SendStatus, number>;
+    },
+
+    /**
+     * The newest send rows of a sequence since a date, only their date, status and step, at most `cap` of them: what
+     * the admin's daily bars and, below the cap, its 30 day counts are counted from.
+     */
+    recentSends(sequence: string, since: Date, cap: number) {
+      return adapter.findMany<{ createdAt: Date; status: SendStatus; step: string }>({
+        model: "nudgeSend",
+        where: [eq("sequence", sequence), { field: "createdAt", operator: "gte", value: since }],
+        select: ["createdAt", "status", "step"],
+        sortBy: { field: "createdAt", direction: "desc" },
+        limit: cap,
+      });
+    },
+
+    /** Unsubscribe rows created since a date, of these scopes (a resubscribe deletes its row). */
+    countUnsubscribesSince(since: Date, scopes: string[]) {
+      return adapter.count({
+        model: "nudgeUnsubscribe",
+        where: [
+          { field: "createdAt", operator: "gte", value: since },
+          { field: "scope", operator: "in", value: scopes },
+        ],
       });
     },
   };

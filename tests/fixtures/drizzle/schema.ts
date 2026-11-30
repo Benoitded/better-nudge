@@ -134,6 +134,11 @@ export const nudgeSend = pgTable(
     uniqueIndex("nudgeSend_key_uidx").on(table.key),
     index("nudgeSend_userId_sentAt_idx").on(table.userId, table.sentAt),
     index("nudgeSend_createdAt_idx").on(table.createdAt),
+    index("nudgeSend_sequence_createdAt_idx").on(
+      table.sequence,
+      table.createdAt,
+    ),
+    index("nudgeSend_status_createdAt_idx").on(table.status, table.createdAt),
   ],
 );
 

@@ -1,19 +1,35 @@
 import { type FormEvent, useState } from "react";
 import { useNudgePerson } from "./hooks";
-import { shownStatus, statusLabels, statusTone } from "./SendsTab";
+import { Status, Subject, shownStatus } from "./SendsTab";
 import {
+  delayLabel,
   errorMessage,
+  fill,
   Loaded,
   OrganizationLine,
   type TabProps,
   unsubscribeWords,
+  useAdminData,
   useCx,
-  useSequenceNames,
 } from "./shared";
 
 /**
- * Looks a person up by email: who they are, their unsubscribes (each can be undone), their sends, "Unsubscribe from
- * all", "Suppress" (confirmed inline) and a JSON export of the admin view of the record.
+ * The initials of a name, or of an address when there is no name: "Camille Martin" is "CM".
+ * @param name - The name, or the address.
+ * @returns One or two letters.
+ */
+const initials = (name: string) =>
+  name
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w.charAt(0).toUpperCase())
+    .join("");
+
+/**
+ * Looks a person up by email: who they are, their last emails, and what they receive, sequence by sequence, each
+ * with Unsubscribe or Resubscribe. "Unsubscribe from all", "Suppress" (confirmed inline) and a JSON export of this
+ * admin view.
  * @param client - The admin client.
  * @param l - The labels.
  * @param locale - The BCP 47 tag of the dates (optional).
@@ -22,24 +38,23 @@ import {
 export function PeopleTab({ client, l, locale }: TabProps) {
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  // The inline confirmation open, if any: suppressing the address, or lifting its suppression.
+  const [confirming, setConfirming] = useState<"suppress" | "lift" | null>(null);
   const person = useNudgePerson(client);
+  const { list, name, find: findStep } = useAdminData();
   const cx = useCx();
-  const { name } = useSequenceNames(client);
   const words = unsubscribeWords(l, name);
-  const statusLabel = statusLabels(l);
-  const when = (d: string | Date) => new Date(d).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
   const day = (d: string | Date) => new Date(d).toLocaleDateString(locale, { dateStyle: "medium" });
 
   const find = (e: FormEvent) => {
     e.preventDefault();
     setFailure(null);
-    setConfirming(false);
+    setConfirming(null);
     person.lookup(draft);
   };
   const act = (action: Promise<void>) => {
     setFailure(null);
-    setConfirming(false);
+    setConfirming(null);
     action.catch((err) => setFailure(errorMessage(err)));
   };
   const download = (record: object, id: string) => {
@@ -55,7 +70,7 @@ export function PeopleTab({ client, l, locale }: TabProps) {
   };
 
   return (
-    <>
+    <div className={cx("nudge-people")}>
       <form className={cx("nudge-search")} onSubmit={find}>
         <label className={cx("nudge-search-field")}>
           <span className={cx("nudge-sr")}>{l.emailAddress}</span>
@@ -66,13 +81,13 @@ export function PeopleTab({ client, l, locale }: TabProps) {
           <input
             className={cx("nudge-input")}
             type="email"
-            placeholder={l.emailAddress}
+            placeholder={l.findPlaceholder}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             required
           />
         </label>
-        <button type="submit" className={cx("nudge-btn")}>
+        <button type="submit" className={cx("nudge-btn nudge-btn--primary")}>
           {l.find}
         </button>
       </form>
@@ -83,148 +98,185 @@ export function PeopleTab({ client, l, locale }: TabProps) {
       )}
       {person.email && (
         <Loaded query={person} l={l} isEmpty={(d) => d === null}>
-          {(record) =>
-            record && (
+          {(record) => {
+            if (!record) return null;
+            const scopes = new Map(record.unsubscribes.map((u) => [u.scope, u]));
+            const suppressed = scopes.get("suppressed");
+            const all = scopes.get("all");
+            const unsubText = (scope: string) => {
+              const u = scopes.get(scope);
+              return u ? fill(l.unsubscribedMeta, { reason: words.reason(u.reason), date: day(u.createdAt) }) : "";
+            };
+            const known = new Set(list.map((s) => s.id));
+            const receives = [
+              ...(all
+                ? [{ id: "all", label: l.scopeAll, meta: unsubText("all"), action: "resubscribe" as const }]
+                : []),
+              ...list.map((s) => {
+                const marketing = s.steps.some((st) => st.category === "marketing");
+                const own = scopes.has(s.id);
+                return {
+                  id: s.id,
+                  label: s.label ?? s.id,
+                  meta: suppressed
+                    ? l.blockedSuppressed
+                    : own
+                      ? unsubText(s.id)
+                      : all && marketing
+                        ? l.blockedAll
+                        : marketing
+                          ? l.subscribed
+                          : l.alwaysSent,
+                  action:
+                    suppressed || (all && marketing && !own)
+                      ? null
+                      : own
+                        ? ("resubscribe" as const)
+                        : ("unsubscribe" as const),
+                };
+              }),
+              // An unsubscribe from a sequence the config no longer has can still be undone.
+              ...record.unsubscribes
+                .filter((u) => u.scope !== "all" && u.scope !== "suppressed" && !known.has(u.scope))
+                .map((u) => ({
+                  id: u.scope,
+                  label: u.scope,
+                  meta: unsubText(u.scope),
+                  action: "resubscribe" as const,
+                })),
+            ];
+            const who = record.user.name || record.user.email;
+            return (
               <>
                 <div className={cx("nudge-person")}>
+                  <span className={cx("nudge-initials")} aria-hidden="true">
+                    {initials(who)}
+                  </span>
                   <div className={cx("nudge-person-who")}>
-                    <h3>{record.user.name || record.user.email}</h3>
+                    <h3>
+                      {who}
+                      {suppressed && <span className={cx("nudge-bad nudge-strong")}>{l.suppressed}</span>}
+                    </h3>
                     <p className={cx("nudge-muted")}>
                       {record.user.name ? `${record.user.email} · ` : ""}
                       {l.signedUp}{" "}
                       <time dateTime={new Date(record.user.createdAt).toISOString()}>{day(record.user.createdAt)}</time>
+                      {record.user.emailVerified !== undefined &&
+                        ` · ${record.user.emailVerified ? l.verified : l.notVerified}`}
                     </p>
                   </div>
-                  {!confirming && (
-                    <div className={cx("nudge-actions")}>
+                  <div className={cx("nudge-actions")}>
+                    <button type="button" className={cx("nudge-btn")} onClick={() => download(record, record.user.id)}>
+                      {l.exportJson}
+                    </button>
+                    {!all && !suppressed && (
+                      <button type="button" className={cx("nudge-btn")} onClick={() => act(person.unsubscribe("all"))}>
+                        {l.unsubscribeAll}
+                      </button>
+                    )}
+                    {suppressed ? (
                       <button
                         type="button"
                         className={cx("nudge-btn")}
-                        onClick={() => download(record, record.user.id)}
+                        aria-expanded={confirming === "lift"}
+                        onClick={() => setConfirming("lift")}
                       >
-                        {l.exportJson}
+                        {l.liftSuppression}
                       </button>
-                      {!record.unsubscribes.some((u) => u.scope === "all") && (
-                        <button
-                          type="button"
-                          className={cx("nudge-btn")}
-                          onClick={() => act(person.unsubscribe("all"))}
-                        >
-                          {l.unsubscribeAll}
-                        </button>
-                      )}
-                      {!record.unsubscribes.some((u) => u.scope === "suppressed") && (
-                        <button
-                          type="button"
-                          className={cx("nudge-btn nudge-btn--danger")}
-                          onClick={() => setConfirming(true)}
-                        >
-                          {l.suppress}
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    ) : (
+                      <button
+                        type="button"
+                        className={cx("nudge-btn nudge-btn--danger")}
+                        aria-expanded={confirming === "suppress"}
+                        onClick={() => setConfirming("suppress")}
+                      >
+                        {l.suppress}
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {confirming && (
                   <div className={cx("nudge-confirm nudge-confirm--danger")}>
-                    <span>{l.confirmSuppress}</span>
+                    <span>
+                      {fill(confirming === "lift" ? l.confirmLift : l.confirmSuppress, { email: record.user.email })}
+                    </span>
+                    <button
+                      type="button"
+                      className={cx("nudge-btn nudge-btn--quiet")}
+                      onClick={() => setConfirming(null)}
+                    >
+                      {l.cancel}
+                    </button>
                     <button
                       type="button"
                       className={cx("nudge-btn nudge-btn--danger-solid")}
-                      onClick={() => act(person.suppress())}
+                      onClick={() => act(confirming === "lift" ? person.resubscribe("suppressed") : person.suppress())}
                     >
-                      {l.confirm}
-                    </button>
-                    <button type="button" className={cx("nudge-btn")} onClick={() => setConfirming(false)}>
-                      {l.cancel}
+                      {confirming === "lift" ? l.liftSuppression : l.suppress}
                     </button>
                   </div>
                 )}
 
-                <h3 className={cx("nudge-subtitle")}>{l.unsubscribes}</h3>
-                {record.unsubscribes.length === 0 ? (
-                  <p className={cx("nudge-note")}>{l.empty}</p>
-                ) : (
-                  <div className={cx("nudge-scroll")}>
-                    <table className={cx("nudge-table nudge-table--stack")}>
-                      <thead>
-                        <tr>
-                          <th>{l.scope}</th>
-                          <th>{l.reason}</th>
-                          <th>{l.date}</th>
-                          <th />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {record.unsubscribes.map((u) => (
-                          <tr key={u.scope}>
-                            <td className={cx(u.scope === "suppressed" && "nudge-bad")} data-label={l.scope}>
-                              {words.scope(u.scope)}
-                            </td>
-                            <td data-label={l.reason}>{words.reason(u.reason)}</td>
-                            <td className={cx("nudge-nowrap")} data-label={l.date}>
-                              {when(u.createdAt)}
-                            </td>
-                            <td className={cx("nudge-end")}>
-                              <button
-                                type="button"
-                                className={cx("nudge-btn nudge-btn--quiet")}
-                                onClick={() => act(person.resubscribe(u.scope))}
-                              >
-                                {l.resubscribe}
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-                <h3 className={cx("nudge-subtitle")}>{l.sends}</h3>
-                {record.sends.length === 0 ? (
-                  <p className={cx("nudge-note")}>{l.empty}</p>
-                ) : (
-                  <div className={cx("nudge-scroll")}>
-                    <table className={cx("nudge-table nudge-table--stack")}>
-                      <thead>
-                        <tr>
-                          <th>{l.date}</th>
-                          <th>{l.sequence}</th>
-                          <th>{l.step}</th>
-                          <th>{l.status}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
+                <div className={cx("nudge-columns")}>
+                  <section>
+                    <h4 className={cx("nudge-col-title")}>{l.emails}</h4>
+                    {record.sends.length === 0 ? (
+                      <p className={cx("nudge-note")}>{l.empty}</p>
+                    ) : (
+                      <ul className={cx("nudge-list nudge-rows")}>
                         {record.sends.map((r) => {
-                          const shown = shownStatus(r);
+                          const step = findStep(r.sequence, r.step).step;
                           return (
-                            <tr key={r.id}>
-                              <td className={cx("nudge-nowrap")} data-label={l.date}>
-                                {when(r.createdAt)}
-                              </td>
-                              <td data-label={l.sequence}>
-                                {name(r.sequence)}
+                            <li key={r.id} className={cx("nudge-row")}>
+                              <span className={cx("nudge-two")}>
+                                <span>
+                                  <Subject row={r} l={l} />
+                                </span>
+                                <span className={cx("nudge-faint")}>
+                                  {name(r.sequence)} · {step ? delayLabel(step.after, l.day) : r.step} ·{" "}
+                                  {day(r.createdAt)}
+                                </span>
                                 <OrganizationLine id={r.organizationId} name={r.organizationName} l={l} />
-                              </td>
-                              <td data-label={l.step}>
-                                <code className={cx("nudge-id")}>{r.step}</code>
-                              </td>
-                              <td className={cx(`nudge-nowrap ${statusTone[shown]}`)} data-label={l.status}>
-                                {statusLabel[shown]}
-                              </td>
-                            </tr>
+                              </span>
+                              <Status status={shownStatus(r)} l={l} />
+                            </li>
                           );
                         })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                      </ul>
+                    )}
+                  </section>
+                  <section>
+                    <h4 className={cx("nudge-col-title")}>{l.receives}</h4>
+                    <ul className={cx("nudge-list nudge-rows")}>
+                      {receives.map((r) => (
+                        <li key={r.id} className={cx("nudge-row")}>
+                          <span className={cx("nudge-two")}>
+                            <span>{r.label}</span>
+                            <span className={cx("nudge-faint")}>{r.meta}</span>
+                          </span>
+                          {r.action && (
+                            <button
+                              type="button"
+                              className={cx("nudge-link")}
+                              aria-label={`${r.action === "unsubscribe" ? l.unsubscribe : l.resubscribe}: ${r.label}`}
+                              onClick={() =>
+                                act(r.action === "unsubscribe" ? person.unsubscribe(r.id) : person.resubscribe(r.id))
+                              }
+                            >
+                              {r.action === "unsubscribe" ? l.unsubscribe : l.resubscribe}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                </div>
                 <p className={cx("nudge-footnote")}>{l.exportNote}</p>
               </>
-            )
-          }
+            );
+          }}
         </Loaded>
       )}
-    </>
+    </div>
   );
 }

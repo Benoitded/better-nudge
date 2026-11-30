@@ -1,10 +1,11 @@
 import { betterAuth } from "better-auth";
 import type { BetterAuthOptions } from "better-auth/types";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { on, sequence, step, ValidationError } from "../src/define";
+import { last, on, sequence, step, ValidationError } from "../src/define";
 import { resolveRequest } from "../src/endpoints/shared";
 import { NUDGE_ERROR_CODES } from "../src/errors";
 import { nudge } from "../src/plugin";
+import { escapeHtml } from "../src/render";
 import { createStore } from "../src/store";
 import type { NudgeOptions, OutgoingEmail } from "../src/types";
 import { linkSecret, signUnsubscribe, verifyUnsubscribe } from "../src/unsubscribe";
@@ -26,13 +27,45 @@ const options: NudgeOptions = {
       steps: [
         step("1d", {
           id: "1d",
-          preview: { plan: "pro" },
+          preview: { data: { plan: "pro" } },
           template: ({ user, data, unsubscribeUrl }) => ({
             subject: `Hi ${user.email} ${String(data.plan)}`,
             text: `bye ${unsubscribeUrl}`,
           }),
         }),
         step("2d", { id: "2d", category: "transactional", template: () => ({ subject: "t", html: "<p>t</p>" }) }),
+      ],
+    }),
+    // Off: no run or plan touches it; the playground tests render it.
+    sequence("playground", {
+      start: last("search"),
+      stopWhen: [on("purchase"), () => false],
+      mode: "off",
+      steps: [
+        step("3d", {
+          id: "city",
+          preview: { name: "Sam", locale: "fr", data: { city: "Lyon", count: 3 } },
+          template: ({ user, data, unsubscribeUrl, locale }) => {
+            const city = String(data.city ?? "your area");
+            return {
+              subject: `${user.name || "Hi"}, news in ${city} (${locale})`,
+              html: `<p>Hi ${escapeHtml(user.name ?? "")}, ${escapeHtml(city)} has news.</p><a href="https://x.test/s?c=${encodeURIComponent(city)}">See</a><a href="${unsubscribeUrl}">Unsubscribe</a>`,
+              text: `${String(data.count)} new in ${city.toUpperCase()}`,
+            };
+          },
+        }),
+      ],
+    }),
+    // Off: its template takes a value apart, as real ones do, and throws on anything but a URL.
+    sequence("breaks", {
+      start: on("signup"),
+      mode: "off",
+      steps: [
+        step("1d", {
+          id: "link",
+          preview: { data: { link: "https://x.test/a" } },
+          template: ({ data }) => ({ subject: `Open ${new URL(String(data.link)).host}`, text: "t" }),
+        }),
       ],
     }),
   ],
@@ -379,8 +412,9 @@ describe("admin routes", () => {
         { id: "1d", after: "1d", category: "marketing" },
         { id: "2d", after: "2d", category: "transactional" },
       ],
-      counts: { sent7d: 0, sent30d: 0, dryRun7d: 0, failed7d: 0 },
+      counts: { sent30d: 0, dryRun30d: 0, failed30d: 0 },
     });
+    expect(before.sequences[0].counts).not.toHaveProperty("sent7d");
     await ctx.auth.api.nudgeAdminSetMode({ headers: adminH, body: { sequence: "welcome", mode: "live" } });
     const after = await ctx.auth.api.nudgeAdminSequences({ headers: adminH });
     expect(after.sequences[0]).toMatchObject({ mode: "live", source: "admin" });
@@ -397,6 +431,179 @@ describe("admin routes", () => {
     expect(out.text).toContain("http://localhost:3000/api/auth/nudge/unsubscribe?t=");
     const t = await ctx.auth.api.nudgeAdminPreview({ headers: adminH, body: { sequence: "welcome", step: "2d" } });
     expect(t.html).toBe("<p>t</p>");
+  });
+
+  it("sequences: 30 daily buckets, counts per step, start and stop rules, unsubscribes and the sender", async () => {
+    const store = createStore(ctx.adapter);
+    const row = (key: string, status: string, stepId: string) => ({
+      key,
+      userId,
+      sequence: "welcome",
+      step: stepId,
+      anchor: new Date(),
+      mode: "live",
+      category: "marketing",
+      status,
+      retryable: false,
+      to: "user@example.com",
+      subject: "s",
+      attempts: 1,
+      createdAt: new Date(),
+    });
+    await ctx.adapter.create({ model: "nudgeSend", data: row("daily-1", "sent", "1d") });
+    await ctx.adapter.create({ model: "nudgeSend", data: row("daily-2", "failed", "2d") });
+    await ctx.adapter.create({
+      model: "nudgeSend",
+      data: { ...row("daily-old", "sent", "1d"), createdAt: new Date(Date.now() - 40 * 86_400_000) },
+    });
+    await store.unsubscribe(userId, "playground", "user");
+    try {
+      const out = await ctx.auth.api.nudgeAdminSequences({ headers: adminH });
+      const welcome = out.sequences[0];
+      expect(welcome.daily).toHaveLength(30);
+      expect(welcome.daily[29]).toMatchObject({
+        date: new Date().toISOString().slice(0, 10),
+        counted: true,
+        sent: 1,
+        failed: 1,
+      });
+      expect(welcome.daily.reduce((n, d) => n + d.sent, 0)).toBe(welcome.counts.sent30d);
+      expect(welcome.counts).toMatchObject({ sent30d: 1, failed30d: 1, dryRun30d: 0 });
+      expect(welcome.steps.map((s) => s.counts)).toEqual([
+        { sent30d: 1, dryRun30d: 0, failed30d: 0 },
+        { sent30d: 0, dryRun30d: 0, failed30d: 1 },
+      ]);
+      expect(welcome).toMatchObject({ scope: "user", start: { kind: "first", event: "signup" }, stopWhen: [] });
+      expect(out.sequences[1]).toMatchObject({
+        start: { kind: "last", event: "search" },
+        stopWhen: [{ kind: "first", event: "purchase" }, { kind: "custom" }],
+        steps: [{ preview: { name: "Sam", data: { city: "Lyon", count: 3 } } }],
+      });
+      expect(out).toMatchObject({ unsubscribes30d: 1, sendToUnverified: false, from: "from@example.com" });
+    } finally {
+      await ctx.adapter.deleteMany({
+        model: "nudgeSend",
+        where: [{ field: "key", operator: "starts_with", value: "daily-" }],
+      });
+      await store.resubscribe(userId, "playground");
+    }
+  });
+
+  it("dailyCounts marks the days a capped read may have cut as not counted, all 30 always there", async () => {
+    const { dailyCounts } = await import("../src/endpoints/admin");
+    const start = Date.UTC(2026, 10, 1);
+    const at = (day: number, hour = 12) => new Date(start + day * 86_400_000 + hour * 3_600_000);
+    const rows = [
+      { createdAt: at(29), status: "sent" as const },
+      { createdAt: at(28), status: "dry_run" as const },
+      { createdAt: at(27), status: "failed" as const },
+    ];
+    expect(dailyCounts(rows, start, false).every((d) => d.counted)).toBe(true);
+    const capped = dailyCounts(rows, start, true);
+    expect(capped).toHaveLength(30);
+    expect(capped[0]).toEqual({ date: "2026-11-01", counted: false, sent: 0, dryRun: 0, failed: 0 });
+    expect(capped.filter((d) => d.counted)).toEqual([
+      { date: "2026-11-29", counted: true, sent: 0, dryRun: 1, failed: 0 },
+      { date: "2026-11-30", counted: true, sent: 1, dryRun: 0, failed: 0 },
+    ]);
+    // The day of the oldest row read may be partial: not counted, never shown short.
+    expect(capped[27]).toMatchObject({ date: "2026-11-28", counted: false, failed: 0 });
+  });
+
+  it("sequences reads each sequence once, and counts with count() only when the read hits the cap", async () => {
+    const original = ctx.adapter.findMany.bind(ctx.adapter);
+    const findMany = vi.spyOn(ctx.adapter, "findMany");
+    const count = vi.spyOn(ctx.adapter, "count");
+    const sendReads = () => findMany.mock.calls.filter(([q]) => q.model === "nudgeSend");
+    try {
+      await ctx.auth.api.nudgeAdminSequences({ headers: adminH });
+      expect(sendReads()).toHaveLength(options.sequences.length);
+      expect(sendReads()[0][0].select).toEqual(["createdAt", "status", "step"]);
+      // Below the cap only the unsubscribes are counted: the 30 day counts come from the rows read.
+      expect(count.mock.calls.map(([q]) => q.model)).toEqual(["nudgeUnsubscribe"]);
+
+      // At the cap (10,000 rows) the welcome counts are count() queries: 3 for the sequence, 3 per step.
+      findMany.mockClear();
+      count.mockClear();
+      const full = Array.from({ length: 10_000 }, () => ({ createdAt: new Date(), status: "sent", step: "1d" }));
+      findMany.mockImplementation((async (q: Parameters<typeof original>[0]) =>
+        q.model === "nudgeSend" && q.where?.[0]?.value === "welcome" ? full : original(q)) as typeof original);
+      const out = await ctx.auth.api.nudgeAdminSequences({ headers: adminH });
+      expect(count.mock.calls.filter(([q]) => q.model === "nudgeSend")).toHaveLength(3 + 3 * 2);
+      // The day of the oldest row read and those before it are not counted; the totals come from count().
+      expect(out.sequences[0].daily.filter((d) => d.counted)).toHaveLength(0);
+      expect(out.sequences[0].counts).toEqual({ sent30d: 0, dryRun30d: 0, failed30d: 0 });
+    } finally {
+      findMany.mockRestore();
+      count.mockRestore();
+    }
+  });
+
+  it("preview renders the step's sample values, overridden by the body's; a test send uses the same", async () => {
+    const ref = { sequence: "playground", step: "city" };
+    const dflt = await ctx.auth.api.nudgeAdminPreview({ headers: adminH, body: ref });
+    expect(dflt).toMatchObject({
+      subject: "Sam, news in Lyon (fr)",
+      from: "from@example.com",
+      to: "admin@example.com",
+    });
+    const typed = await ctx.auth.api.nudgeAdminPreview({
+      headers: adminH,
+      body: { ...ref, sample: { name: "", data: { city: "Nantes" } }, locale: "en" },
+    });
+    // An empty name is kept, so the template's fallback shows.
+    expect(typed.subject).toBe("Hi, news in Nantes (en)");
+    sent.length = 0;
+    await ctx.auth.api.nudgeAdminTestSend({ headers: adminH, body: { ...ref, sample: { name: "Zoé" } } });
+    expect(sent[0].subject).toBe("[test] Zoé, news in Lyon (fr)");
+    // No null name: leave the field out to use the step's own.
+    for (const sample of ["x", { name: 3 }, { name: null }, { data: [] }, { organization: { name: 1 } }]) {
+      expect((await post("/nudge/admin/preview", adminH, { ...ref, sample })).status).toBe(400);
+    }
+    expect((await post("/nudge/admin/preview", adminH, { ...ref, marks: "yes" })).status).toBe(400);
+  });
+
+  it("preview with marks tells where each value went: spans in text, attributes untouched, a transformed field unmapped", async () => {
+    const out = await ctx.auth.api.nudgeAdminPreview({
+      headers: adminH,
+      body: {
+        sequence: "playground",
+        step: "city",
+        sample: { name: "Sam & Co", data: { city: "Saint Malo" } },
+        marks: true,
+      },
+    });
+    expect(out.marked?.subject).toEqual([
+      { text: "Sam & Co", path: "user.name" },
+      { text: ", news in " },
+      { text: "Saint Malo", path: "data.city" },
+      { text: " (fr)" },
+    ]);
+    const html = out.marked?.html as string;
+    expect(html).toContain('Hi <span data-nudge-var="user.name">Sam &amp; Co</span>, ');
+    expect(html).toContain('<span data-nudge-var="data.city">Saint Malo</span> has news');
+    // Inside a tag the value stays as the template wrote it: URL-encoded, and the unsubscribe link whole.
+    expect(html).toContain('href="https://x.test/s?c=Saint%20Malo"');
+    expect(html).toContain('href="http://localhost:3000/api/auth/nudge/unsubscribe?t=');
+    expect(html.replace(/<\/?span[^>]*>/g, "")).toBe(out.html);
+    // The text upper-cases the city: it cannot be mapped, and says so rather than guessing.
+    expect(out.marked?.text).toBeNull();
+    const plain = await ctx.auth.api.nudgeAdminPreview({
+      headers: adminH,
+      body: { sequence: "playground", step: "city" },
+    });
+    expect(plain).not.toHaveProperty("marked");
+  });
+
+  it("preview with marks still answers when the template throws on a marker: the fields are unmapped", async () => {
+    const ref = { sequence: "breaks", step: "link" };
+    const out = await ctx.auth.api.nudgeAdminPreview({ headers: adminH, body: { ...ref, marks: true } });
+    expect(out.subject).toBe("Open x.test");
+    expect(out.marked).toEqual({ subject: null, html: null, text: null });
+    // The real render still fails the request when it throws.
+    const bad = await post("/nudge/admin/preview", adminH, { ...ref, sample: { data: { link: "nope" } } });
+    expect(bad.status).toBe(422);
+    expect((await bad.json()).code).toBe("TEMPLATE_FAILED");
   });
 
   it("preview with userId reads that user; unknown sequence, step or user is 404", async () => {
@@ -439,6 +646,7 @@ describe("admin routes", () => {
     expect(plan).toMatchObject({
       rows: expect.any(Array),
       counts: { welcome: expect.any(Object) },
+      stepCounts: { welcome: expect.any(Object) },
       truncated: false,
       errors: {},
     });
@@ -527,8 +735,15 @@ describe("admin routes", () => {
       to: "stuck@example.com",
       subject: "",
     });
-    const { rows } = await ctx.auth.api.nudgeAdminSends({ headers: adminH, query: { to: "stuck@example.com" } });
+    const { rows, statusCounts } = await ctx.auth.api.nudgeAdminSends({
+      headers: adminH,
+      query: { to: "stuck@example.com" },
+    });
     expect(Object.fromEntries(rows.map((r) => [r.key, r.stuck]))).toEqual({ "stuck-old": true, "stuck-fresh": false });
+    expect(statusCounts).toEqual({ claimed: 2, sent: 0, failed: 0, dry_run: 0, stuck: 1 });
+    // "stuck" lists only the old claimed row; `to` matches part of the address, in any case.
+    const only = await ctx.auth.api.nudgeAdminSends({ headers: adminH, query: { to: "STUCK@", status: "stuck" } });
+    expect(only.rows.map((r) => r.key)).toEqual(["stuck-old"]);
     // The People tab reads the same mark from the user record.
     const other = await signUp("stuck-person@example.com");
     await ctx.adapter.create({
@@ -550,6 +765,59 @@ describe("admin routes", () => {
     expect(record.sends.map((r) => [r.key, r.stuck])).toEqual([["stuck-person", true]]);
   });
 
+  it("sends: counts=0 leaves out statusCounts and runs 2 queries instead of 7", async () => {
+    const count = vi.spyOn(ctx.adapter, "count");
+    const findMany = vi.spyOn(ctx.adapter, "findMany");
+    try {
+      const first = await ctx.auth.api.nudgeAdminSends({ headers: adminH, query: { sequence: "welcome" } });
+      expect(first.statusCounts).toBeDefined();
+      expect(count.mock.calls.length + findMany.mock.calls.length).toBe(7);
+      count.mockClear();
+      findMany.mockClear();
+      const page = await ctx.auth.api.nudgeAdminSends({
+        headers: adminH,
+        query: { sequence: "welcome", offset: "50", counts: "0" },
+      });
+      expect(page).not.toHaveProperty("statusCounts");
+      expect(count.mock.calls.length + findMany.mock.calls.length).toBe(2);
+    } finally {
+      count.mockRestore();
+      findMany.mockRestore();
+    }
+  });
+
+  it("sends: the address search ignores case on both sides", async () => {
+    await ctx.adapter.create({
+      model: "nudgeSend",
+      data: {
+        key: "case-1",
+        userId,
+        sequence: "welcome",
+        step: "1d",
+        anchor: new Date(),
+        mode: "live",
+        category: "marketing",
+        status: "sent",
+        retryable: false,
+        to: "Mixed.Case@Example.com",
+        subject: "s",
+        attempts: 1,
+        createdAt: new Date(),
+      },
+    });
+    try {
+      for (const to of ["mixed.case@", "MIXED.CASE@EXAMPLE", "Case@Ex"]) {
+        const out = await ctx.auth.api.nudgeAdminSends({ headers: adminH, query: { to } });
+        expect(
+          out.rows.map((r) => r.key),
+          to,
+        ).toEqual(["case-1"]);
+      }
+    } finally {
+      await ctx.adapter.deleteMany({ model: "nudgeSend", where: [{ field: "key", value: "case-1" }] });
+    }
+  });
+
   it("sends: the list needs no appUrl nor baseURL", async () => {
     const bare = await makeAuth(options, { ...EXTRA, baseURL: undefined });
     try {
@@ -564,7 +832,7 @@ describe("admin routes", () => {
       const id = res.response.user.id;
       await bare.adapter.update({ model: "user", where: [{ field: "id", value: id }], update: { role: "admin" } });
       const out = await bare.auth.api.nudgeAdminSends({ headers: new Headers({ cookie }), query: {} });
-      expect(out).toEqual({ rows: [], total: 0 });
+      expect(out).toMatchObject({ rows: [], total: 0 });
     } finally {
       await bare.close();
     }

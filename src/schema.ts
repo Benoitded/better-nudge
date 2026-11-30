@@ -53,7 +53,14 @@ export const nudgeSchema = {
       createdAt: { type: "date", required: true },
       sentAt: { type: "date", required: false },
     },
-    indexes: [uniqueKey, { fields: ["userId", "sentAt"] }, { fields: ["createdAt"] }],
+    indexes: [
+      uniqueKey,
+      { fields: ["userId", "sentAt"] },
+      { fields: ["createdAt"] },
+      // The admin: a sequence's last 30 days, and the Sent tab's counts by status.
+      { fields: ["sequence", "createdAt"] },
+      { fields: ["status", "createdAt"] },
+    ],
   },
   nudgeSetting: {
     fields: {

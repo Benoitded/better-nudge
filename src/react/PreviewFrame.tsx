@@ -13,7 +13,7 @@ const FRAME_MAX = 800;
  * @param frame - The loaded iframe (same origin, no scripts).
  * @returns The height to give it, within FRAME_MIN and FRAME_MAX, or undefined when it cannot be read.
  */
-function contentHeight(frame: HTMLIFrameElement): number | undefined {
+export function contentHeight(frame: HTMLIFrameElement): number | undefined {
   const doc = frame.contentDocument;
   if (!doc?.documentElement || frame.hidden) return undefined;
   const previous = frame.style.height;
@@ -61,7 +61,7 @@ export function PreviewFrame({ client, l, sequence, step }: PreviewFrameProps) {
   };
 
   return (
-    <section className={cx("nudge-preview")} aria-label={l.preview}>
+    <section className={cx("nudge-preview")} aria-label={l.emailPreview}>
       <Loaded query={preview} l={l} isEmpty={() => false}>
         {(email) => {
           const asText = showText || !email.html;
@@ -95,7 +95,7 @@ export function PreviewFrame({ client, l, sequence, step }: PreviewFrameProps) {
                     className={cx("nudge-frame")}
                     sandbox="allow-same-origin"
                     srcDoc={email.html}
-                    title={l.preview}
+                    title={l.emailPreview}
                     hidden={asText}
                     style={sized}
                     onLoad={(e) => {

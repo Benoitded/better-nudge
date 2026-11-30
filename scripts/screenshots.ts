@@ -47,16 +47,17 @@ await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const base = `http://localhost:${(server.address() as AddressInfo).port}`;
 
 const tips: Template = ({ user, unsubscribeUrl, appUrl }) => {
-  const first = (user.name ?? "").split(" ")[0] || "Hi";
+  const name = user.name ?? "";
   return {
-    subject: `${first}, three tips to get started with Acme`,
+    subject: `${name ? `${name}, three` : "Three"} tips to get started with Acme`,
     html: `<div style="font:15px/1.6 system-ui,sans-serif;color:#1d1d20;max-width:520px;margin:24px auto">
-<p>Hi ${escapeHtml(first)},</p>
+<p style="font-weight:700;font-size:17px">Acme</p>
+<p>${name ? `Hi ${escapeHtml(name)},` : "Hi there,"}</p>
 <p>Welcome to Acme. Three things our most active members do in their first week:</p>
 <ol><li>Save a search with your city and budget.</li><li>Turn on instant alerts for new listings.</li><li>Shortlist the places you like to compare them side by side.</li></ol>
-<p><a href="${appUrl}" style="display:inline-block;padding:10px 16px;background:#2f6bdf;color:#fff;border-radius:6px;text-decoration:none">Open Acme</a></p>
-<p style="color:#6b6b74;font-size:13px">The Acme team<br><a href="${unsubscribeUrl}" style="color:#6b6b74">Unsubscribe</a></p></div>`,
-    text: `Hi ${first},\n\nWelcome to Acme. Save a search, turn on alerts, shortlist what you like.\n\nOpen Acme: ${appUrl}\nUnsubscribe: ${unsubscribeUrl}`,
+<p><a href="${appUrl}" style="display:inline-block;padding:10px 16px;background:#1f1f1f;color:#fff;border-radius:8px;text-decoration:none">Open Acme</a></p>
+<p style="color:#6b6b74;font-size:13px">The Acme team · <a href="${unsubscribeUrl}" style="color:#6b6b74">Unsubscribe</a></p></div>`,
+    text: `${name ? `Hi ${name},` : "Hi there,"}\n\nWelcome to Acme. Save a search, turn on alerts, shortlist what you like.\n\nOpen Acme: ${appUrl}\nUnsubscribe: ${unsubscribeUrl}`,
   };
 };
 const firstAlert: Template = ({ unsubscribeUrl, appUrl }) => ({
@@ -64,11 +65,15 @@ const firstAlert: Template = ({ unsubscribeUrl, appUrl }) => ({
   html: `<div style="font:15px/1.6 system-ui,sans-serif;max-width:520px;margin:24px auto"><p>New listings go fast. An alert tells you the minute one matches.</p><p><a href="${appUrl}/alerts/new">Create an alert</a></p><p><a href="${unsubscribeUrl}">Unsubscribe</a></p></div>`,
   text: `New listings go fast. Create an alert: ${appUrl}/alerts/new\nUnsubscribe: ${unsubscribeUrl}`,
 });
-const missYou: Template<{ city: string }> = ({ data, unsubscribeUrl, appUrl }) => ({
-  subject: `New listings in ${data.city ?? "your area"} since your last search`,
-  html: `<div style="font:15px/1.6 system-ui,sans-serif;max-width:520px;margin:24px auto"><p>Dozens of places came up in ${escapeHtml(data.city ?? "your area")} since you last looked.</p><p><a href="${appUrl}/search">Pick up your search</a></p><p><a href="${unsubscribeUrl}">Unsubscribe</a></p></div>`,
-  text: `New places came up since you last looked: ${appUrl}/search\nUnsubscribe: ${unsubscribeUrl}`,
-});
+const missYou: Template<{ city: string }> = ({ user, data, unsubscribeUrl, appUrl }) => {
+  const city = data.city ?? "your area";
+  const hi = user.name ? `Hi ${escapeHtml(user.name)},` : "Hi there,";
+  return {
+    subject: `New homes in ${city} since your last visit`,
+    html: `<div style="font:15px/1.6 system-ui,sans-serif;color:#1d1d20;max-width:520px;margin:24px auto"><p style="font-weight:700;font-size:17px">Acme</p><p>${hi}</p><p>Your search in ${escapeHtml(city)} has been quiet for ten days. Since then, new homes came up that match your budget.</p><p>Here are the three closest to what you saved.</p><p><a href="${appUrl}/search?city=${encodeURIComponent(city)}" style="display:inline-block;padding:10px 16px;background:#1f1f1f;color:#fff;border-radius:8px;text-decoration:none">See the new homes</a></p><p style="color:#6b6b74;font-size:13px">The Acme team · <a href="${unsubscribeUrl}" style="color:#6b6b74">Unsubscribe</a></p></div>`,
+    text: `${hi}\n\nNew homes came up in ${city} since you last looked: ${appUrl}/search\nUnsubscribe: ${unsubscribeUrl}`,
+  };
+};
 
 const inviteTeam: Template = ({ organization, unsubscribeUrl, appUrl }) => ({
   subject: `${organization?.name ?? "Your workspace"} is ready for your team`,
@@ -99,7 +104,10 @@ const options = (locale: "en" | "fr"): NudgeOptions => ({
           : "A few tips during your first days on Acme.",
       start: on("signup"),
       mode: "live",
-      steps: [step("5d", { id: "tips", template: tips }), step("10d", { id: "first-alert", template: firstAlert })],
+      steps: [
+        step("5d", { id: "tips", template: tips, preview: { name: "Sam" } }),
+        step("10d", { id: "first-alert", template: firstAlert }),
+      ],
       stopWhen: on("first_search"),
     }),
     sequence("search_paused", {
@@ -109,7 +117,13 @@ const options = (locale: "en" | "fr"): NudgeOptions => ({
           ? "Les nouvelles annonces quand votre recherche est en pause."
           : "New listings when your search has gone quiet.",
       start: last("search"),
-      steps: [step("10d", { id: "miss-you", template: missYou as Template, preview: { city: "Lyon" } })],
+      steps: [
+        step("10d", {
+          id: "miss-you",
+          template: missYou as Template,
+          preview: { name: "Sam", data: { city: "Lyon" } },
+        }),
+      ],
     }),
     sequence("invite_team", {
       scope: "organization",
@@ -118,7 +132,7 @@ const options = (locale: "en" | "fr"): NudgeOptions => ({
       stopWhen: on("member.invited"),
       recipients: ["owner", "admin"],
       mode: "live",
-      steps: [step("3d", { id: "invite", template: inviteTeam })],
+      steps: [step("3d", { id: "invite", template: inviteTeam, preview: { organization: { name: "Rivera Lab" } } })],
     }),
   ],
 });
@@ -221,6 +235,65 @@ const pastSend = async (name: string, stepId: string, afterDays: number, subject
 };
 
 for (const [name, days, verified] of people) await addUser(name, days, verified);
+
+// Thirty days of history for the daily bars: earlier signups who got their welcome emails, and dry runs of the
+// paused-search sequence. Rows only, as an earlier run would have left them.
+const firsts = ["Alice", "Bruno", "Clara", "David", "Elsa", "Félix", "Gaëlle", "Henri", "Iris", "Jade"];
+const lasts = ["Durand", "Lefebvre", "Moreau", "Simon", "Michel", "Garnier"];
+const history: string[] = [];
+for (let i = 0; i < 46; i++) {
+  const name = `${firsts[i % firsts.length]} ${lasts[Math.floor(i / firsts.length) % lasts.length]}`;
+  // Signed up 5.4 to 39 days ago: the day 5 email lands somewhere in the last 30 days.
+  await addUser(name, 5.4 + i * 0.75 + (i % 3) * 0.2, true);
+  history.push(name);
+}
+const historySend = async (
+  name: string,
+  sequenceId: string,
+  stepId: string,
+  afterDays: number,
+  { mode = "live", status = "sent", error = null }: { mode?: string; status?: string; error?: string | null } = {},
+) => {
+  const anchor = signedUp[name];
+  const createdAt = new Date(anchor.getTime() + afterDays * DAY + 2 * HOUR);
+  if (createdAt.getTime() > now - HOUR) return;
+  await adapter.create({
+    model: "nudgeSend",
+    data: {
+      key: sendKey(mode as "live", sequenceId, stepId, ids[name], anchor),
+      userId: ids[name],
+      sequence: sequenceId,
+      step: stepId,
+      anchor,
+      mode,
+      category: "marketing",
+      status,
+      retryable: false,
+      to: emailOf(name),
+      subject:
+        sequenceId === "welcome"
+          ? `${name.split(" ")[0]}, three tips to get started with Acme`
+          : "New homes in Lyon since your last visit",
+      providerId: status === "sent" ? messageId() : null,
+      error,
+      attempts: 1,
+      createdAt,
+      sentAt: status === "sent" ? createdAt : null,
+    },
+  });
+};
+for (const [i, name] of history.entries()) {
+  // One address in fifteen does not exist; a few people searched first and got no second email.
+  await historySend(
+    name,
+    "welcome",
+    "tips",
+    5,
+    i % 15 === 7 ? { status: "failed", error: "550 5.1.1 Mailbox unavailable" } : {},
+  );
+  if (i % 4 !== 1) await historySend(name, "welcome", "first-alert", 10);
+  if (i % 3 === 0) await historySend(name, "search_paused", "miss-you", 14, { mode: "dry_run", status: "dry_run" });
+}
 await adapter.update({ model: "user", where: [{ field: "id", value: ids["Sam Rivera"] }], update: { role: "admin" } });
 
 await activity("Camille Martin", "first_search", 4);
@@ -314,7 +387,7 @@ const files: Record<string, { type: string; body: Buffer }> = {
     body: Buffer.from(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Acme admin</title>
 <link rel="stylesheet" href="/styles.css"><style>
 :root{color-scheme:light dark}
-body{margin:0;color:var(--nudge-fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{margin:0;color:var(--nudge-fg);font:14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .shot{width:var(--shot-width,900px)}.shot--narrow{width:480px}
 .card{background:var(--nudge-bg);border:1px solid var(--nudge-border);border-radius:12px;padding:20px 24px 8px}
 .card h1{margin:0 0 4px;font-size:16px;font-weight:600}
@@ -376,32 +449,60 @@ const width = (page: Page, px: number) =>
 
 try {
   for (const scheme of ["light", "dark"] as const) {
+    const dark = scheme === "dark" ? "-dark" : "";
     const page = await open(scheme, "Sam Rivera");
     await page.goto("/?nudgeTab=sequences");
-    await settled(page, "li.nudge-seq");
-    await capture(page, scheme === "dark" ? "admin-sequences-dark.png" : "admin-sequences.png");
-    await page.getByRole("button", { name: /tips/ }).first().click();
+    await width(page, 1200);
+    await settled(page, ".nudge-ledger-item");
+    await page.waitForSelector(".nudge-head-due");
+    await capture(page, `admin-sequences${dark}.png`);
+    if (!dark) {
+      await page.getByRole("button", { name: /Getting started/ }).click();
+      await page.waitForFunction(
+        () =>
+          document.querySelectorAll(".nudge-step-subject").length > 0 &&
+          [...document.querySelectorAll(".nudge-step-subject")].every((e) => e.textContent !== "…"),
+      );
+      const slots = page.locator(".nudge-ledger-item").first().locator(".nudge-spark-slot");
+      await slots.nth(26).hover();
+      await capture(page, "admin-sequences-open.png");
+    }
+    await page.goto("/?nudgeTab=emails&email=search_paused.miss-you");
+    await width(page, 1200);
     await settled(page, "iframe.nudge-frame");
-    await page.waitForTimeout(300);
-    await capture(page, scheme === "dark" ? "admin-preview-dark.png" : "admin-preview.png");
+    await page.waitForTimeout(400);
+    await capture(page, `admin-emails${dark}.png`);
+    if (!dark) {
+      await page.getByRole("button", { name: "Variables" }).click();
+      await page.waitForTimeout(400);
+      await capture(page, "admin-emails-variables.png");
+    }
     await page.context().close();
   }
 
   const admin = await open("light", "Sam Rivera");
   await admin.goto("/?nudgeTab=plan");
+  await width(admin, 1100);
   await settled(admin, ".nudge-table");
-  await width(admin, 820);
   await capture(admin, "admin-plan.png");
   await admin.goto("/?nudgeTab=sends");
-  await settled(admin, ".nudge-table tbody tr");
-  await width(admin, 960);
-  await capture(admin, "admin-sent.png");
+  await width(admin, 1200);
+  await settled(admin, ".nudge-send");
+  await admin.locator(".nudge-send", { hasText: "Failed" }).first().click();
+  await settled(admin, ".nudge-detail");
+  await admin.mouse.move(0, 0);
+  // The first days only: a page of 50 sends is far taller than the README needs.
+  const box = await admin.locator("#shot > *").first().boundingBox();
+  if (!box) throw new Error("no admin on the sent page");
+  const sentPath = join(outDir, "admin-sent.png");
+  await admin.screenshot({ path: sentPath, clip: { ...box, height: Math.min(box.height, 900) }, omitBackground: true });
+  written.push(sentPath);
   await admin.goto("/?nudgeTab=people");
+  await width(admin, 1100);
   await settled(admin, ".nudge-input");
-  await width(admin, 820);
   await admin.fill(".nudge-input", emailOf("Camille Martin"));
   await admin.getByRole("button", { name: "Find" }).click();
-  await settled(admin, ".nudge-subtitle");
+  await settled(admin, ".nudge-columns");
   await capture(admin, "admin-people.png");
   await admin.context().close();
 

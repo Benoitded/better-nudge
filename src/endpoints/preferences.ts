@@ -17,7 +17,13 @@ export async function userRecord(store: Store, user: NudgeUser, limit?: number):
     store.listUnsubscribes(user.id),
   ]);
   return {
-    user: { id: user.id, email: user.email, name: user.name ?? null, createdAt: user.createdAt },
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.name ?? null,
+      emailVerified: Boolean(user.emailVerified),
+      createdAt: user.createdAt,
+    },
     activity,
     sends,
     unsubscribes,

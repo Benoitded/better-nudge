@@ -1,11 +1,14 @@
 import { useRef, useState } from "react";
-import type { Mode, Preferences } from "../types";
+import type { Mode, Plan, Preferences } from "../types";
 import {
   type NudgeAdminClient,
   NudgeClientError,
   type NudgePreferencesClient,
   type NudgeQuery,
   type SendsQuery,
+  type SequenceInfo,
+  type StatusCounts,
+  type StepInfo,
   type StepRef,
   unwrap,
   useQuery,
@@ -42,20 +45,57 @@ export function useNudgeSequences(client: NudgeAdminClient) {
 }
 
 /**
- * The next run, read only: the emails due and, per sequence, why the others are skipped.
+ * The plan, loaded only while `enabled` (the admin turns it on once a tab shows it). It evaluates every sequence, so
+ * a `reload()` while one loads waits for it and loads once more, however many reloads came in between.
+ * @param client - A Better Auth client with `nudgeClient()`.
+ * @param enabled - Whether to load it.
+ * @returns The query; `data` stays null while disabled.
+ * @internal
+ */
+export function usePlanQuery(client: NudgeAdminClient, enabled: boolean): NudgeQuery<Plan> {
+  const busy = useRef(false);
+  const again = useRef(false);
+  const reloadRef = useRef<() => void>(() => {});
+  const q = useQuery(async () => {
+    if (!enabled) return null as unknown as Plan;
+    busy.current = true;
+    try {
+      return await unwrap(client.nudge.admin.plan());
+    } finally {
+      busy.current = false;
+      if (again.current) {
+        again.current = false;
+        reloadRef.current();
+      }
+    }
+  }, [client, enabled]);
+  reloadRef.current = q.reload;
+  return {
+    ...strip(q),
+    loading: enabled && q.loading,
+    reload: () => {
+      if (busy.current) again.current = true;
+      else q.reload();
+    },
+  };
+}
+
+/**
+ * The next run, read only: the emails due and, per sequence, why the others are skipped. A `reload()` while it loads
+ * loads once more after it, never several plans at once.
  * @param client - A Better Auth client with `nudgeClient()`.
  * @returns The query.
  */
 export function useNudgePlan(client: NudgeAdminClient) {
-  return strip(useQuery(() => unwrap(client.nudge.admin.plan()), [client]));
+  return usePlanQuery(client, true);
 }
 
 /** The filters of `useNudgeSends`. */
 export interface NudgeSendsFilters {
   sequence?: string | undefined;
-  /** "claimed", "sent", "failed" or "dry_run". */
+  /** "claimed", "sent", "failed", "dry_run", or "stuck" (claimed rows a run left mid-send). */
   status?: string | undefined;
-  /** The recipient address. */
+  /** Part of the recipient address. */
   to?: string | undefined;
   /** Rows to skip (default 0). */
   offset?: number | undefined;
@@ -64,22 +104,39 @@ export interface NudgeSendsFilters {
 }
 
 /**
- * The send history, newest first; loads again whenever a filter changes.
+ * The send history, newest first; loads again whenever a filter changes. The status counts depend on the sequence and
+ * the address only: a page or status change reuses the ones already loaded (`counts: "0"`); `reload()` counts again.
  * @param client - A Better Auth client with `nudgeClient()`.
  * @param filters - Sequence, status, recipient and paging (optional).
- * @returns The query; `data` is `{ rows, total }`.
+ * @returns The query (`data` is `{ rows, total, statusCounts }`, `statusCounts` being what each status would list
+ * with the other filters) and `suppress(userId)`.
  */
 export function useNudgeSends(client: NudgeAdminClient, filters: NudgeSendsFilters = {}) {
   const { sequence, status, to, offset = 0, limit = 50 } = filters;
-  return strip(
-    useQuery(() => {
-      const query: SendsQuery = { offset: String(offset), limit: String(limit) };
-      if (sequence) query.sequence = sequence;
-      if (status) query.status = status;
-      if (to) query.to = to;
-      return unwrap(client.nudge.admin.sends({ query }));
-    }, [client, sequence, status, to, offset, limit]),
-  );
+  const countsKey = JSON.stringify([sequence ?? "", to ?? ""]);
+  const held = useRef<{ client: NudgeAdminClient; key: string; counts: StatusCounts } | null>(null);
+  const q = useQuery(async () => {
+    const query: SendsQuery = { offset: String(offset), limit: String(limit) };
+    if (sequence) query.sequence = sequence;
+    if (status) query.status = status;
+    if (to) query.to = to;
+    const have = held.current?.client === client && held.current.key === countsKey ? held.current.counts : null;
+    if (have) query.counts = "0";
+    const out = await unwrap(client.nudge.admin.sends({ query }));
+    if (out.statusCounts) held.current = { client, key: countsKey, counts: out.statusCounts };
+    return have ? { ...out, statusCounts: out.statusCounts ?? have } : out;
+  }, [client, sequence, status, to, offset, limit]);
+  return {
+    ...strip(q),
+    reload: () => {
+      held.current = null;
+      q.reload();
+    },
+    /** Suppresses the address of a send's recipient (by user id): nothing is sent to it again. */
+    suppress: async (userId: string) => {
+      await unwrap(client.nudge.admin.unsubscribe({ userId, scope: "suppressed", subscribed: false }));
+    },
+  };
 }
 
 /**
@@ -119,16 +176,48 @@ export function useNudgePerson(client: NudgeAdminClient) {
 }
 
 /**
- * One email rendered for the signed-in admin (or for `userId`'s data), and a test send to the admin.
+ * One email rendered with the step's sample values (or `sample`, or a real person's data with `userId`), and a test
+ * send to the admin with the same inputs. Loads again when any input changes.
  * @param client - A Better Auth client with `nudgeClient()`.
- * @param ref - The sequence and step ids, and a user whose data fills the template (optional).
- * @returns The query (`data` is `{ subject, html?, text? }`) and `sendTest()`.
+ * @param ref - The sequence and step ids, and optionally `userId`, `sample`, `locale` and `marks` (where each value
+ * went, for highlighting them).
+ * @returns The query (`data` is `{ subject, html?, text?, from, to, marked? }`) and `sendTest()`.
  */
 export function useNudgeEmailPreview(client: NudgeAdminClient, ref: StepRef) {
-  const { sequence, step, userId } = ref;
-  const body: StepRef = userId === undefined ? { sequence, step } : { sequence, step, userId };
-  const q = useQuery(() => unwrap(client.nudge.admin.preview(body)), [client, sequence, step, userId]);
-  return { ...strip(q), sendTest: () => unwrap(client.nudge.admin.testSend(body)) };
+  const body = Object.fromEntries(Object.entries(ref).filter(([, v]) => v !== undefined)) as StepRef;
+  const { marks: _, ...test } = body;
+  const key = JSON.stringify(body);
+  // `key` stands for the body: a new object each render, the same request.
+  const q = useQuery(() => unwrap(client.nudge.admin.preview(body)), [client, key]);
+  return { ...strip(q), sendTest: () => unwrap(client.nudge.admin.testSend(test)) };
+}
+
+/** One step email of a sequence, as the Emails tab lists them. */
+export interface NudgeEmailEntry {
+  /** "<sequence>.<step>", the `?email=` of the Emails tab. */
+  key: string;
+  sequence: SequenceInfo;
+  step: StepInfo;
+}
+
+/**
+ * Every step email of every sequence, in order.
+ * @param sequences - The sequences.
+ * @returns The emails.
+ */
+export const emailsOf = (sequences: SequenceInfo[]): NudgeEmailEntry[] =>
+  sequences.flatMap((sequence) => sequence.steps.map((step) => ({ key: `${sequence.id}.${step.id}`, sequence, step })));
+
+/**
+ * Every email of the sequences: each step with its sequence, its sample values and its 30 day counts. Render one
+ * with `useNudgeEmailPreview`.
+ * @param client - A Better Auth client with `nudgeClient()`.
+ * @returns The query; `data` is `{ emails }`.
+ */
+export function useNudgeEmails(client: NudgeAdminClient) {
+  return strip(
+    useQuery(async () => ({ emails: emailsOf((await unwrap(client.nudge.admin.sequences())).sequences) }), [client]),
+  );
 }
 
 // One switch of the preferences: "all", or a sequence id.

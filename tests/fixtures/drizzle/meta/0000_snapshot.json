@@ -1,5 +1,5 @@
 {
-  "id": "b219d650-6018-403c-b678-d976a91463a0",
+  "id": "69fdc147-de22-4ed9-910d-5ff1d1f59c3b",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -656,6 +656,48 @@
         "nudgeSend_createdAt_idx": {
           "name": "nudgeSend_createdAt_idx",
           "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "nudgeSend_sequence_createdAt_idx": {
+          "name": "nudgeSend_sequence_createdAt_idx",
+          "columns": [
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "nudgeSend_status_createdAt_idx": {
+          "name": "nudgeSend_status_createdAt_idx",
+          "columns": [
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "created_at",
               "isExpression": false,

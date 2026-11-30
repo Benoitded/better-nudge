@@ -37,6 +37,7 @@ export type {
   SequenceReport,
   SkipReason,
   StepDef,
+  StepPreview,
   StopFn,
   Template,
   TemplateContext,

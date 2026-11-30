@@ -117,7 +117,26 @@ export interface StepDef {
   afterMs: number;
   template: Template;
   category: Category;
-  preview?: Record<string, unknown>;
+  preview?: StepPreview;
+}
+/**
+ * The sample values the admin renders a step with (its preview, its playground and "Send test"), each one editable
+ * there. Without them the preview uses the admin's own name and an empty `data`.
+ */
+export interface StepPreview {
+  /** The recipient's `user.name`. */
+  name?: string;
+  /** The `locale` the template receives (default: the `locale` option for the admin). */
+  locale?: string;
+  /** The template's `data`: list every field the template reads, the playground offers one input per string. */
+  data?: Record<string, unknown>;
+  /**
+   * The playground's label for a field of `data`, by key: `{ city: "City of the search" }`. Without one the key is
+   * shown in words (`trialEnds` reads "Trial ends").
+   */
+  labels?: Record<string, string>;
+  /** The organization of an organization sequence (default name "Sample organization", slug "sample"). */
+  organization?: { name?: string; slug?: string };
 }
 export interface SequenceDef {
   id: string;
@@ -249,6 +268,8 @@ export interface PlanRow {
 export interface Plan {
   rows: PlanRow[];
   counts: Record<string, Partial<Record<SkipReason | "due", number>>>;
+  /** The same counts per step: sequence id, then step id (a step with no candidate due is absent). */
+  stepCounts: Record<string, Record<string, Partial<Record<SkipReason | "due", number>>>>;
   truncated: boolean;
   /** Sequences whose evaluation threw (candidates(), the database), with the error. */
   errors: Record<string, string>;
@@ -267,7 +288,7 @@ export interface Preferences {
 }
 /** Everything kept about one user (admin view: the last 100 sends; nudgeExportUser: every send). */
 export interface UserRecord {
-  user: { id: string; email: string; name: string | null; createdAt: Date };
+  user: { id: string; email: string; name: string | null; emailVerified: boolean; createdAt: Date };
   activity: Activity[];
   sends: SendRow[];
   unsubscribes: Array<{ scope: string; reason: string | null; createdAt: Date }>;

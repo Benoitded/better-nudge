@@ -1,58 +1,81 @@
 /* better-nudge admin and preferences. Override any variable on :root, .nudge-admin or .nudge-prefs; :where() keeps
-   these defaults at zero specificity. Colour carries meaning only: red for what needs a look, green for live. */
+   these defaults at zero specificity. Colour carries meaning only: green for live, red for failures, amber for stuck. */
 :where(:root) {
-  --nudge-accent: #18181b;
+  --nudge-accent: #0a0a0a;
   --nudge-bg: #ffffff;
-  --nudge-fg: #18181b;
-  --nudge-muted: #6b6b74;
-  --nudge-border: #e6e6ea;
-  --nudge-radius: 8px;
+  --nudge-fg: #0a0a0a;
+  --nudge-muted: #6b6b6b;
+  --nudge-border: #e5e5e5;
+  --nudge-radius: 10px;
   /* A CSS-wide keyword here leaves font-family unset, so the admin takes the host page's font. */
   --nudge-font: inherit;
   --nudge-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  --nudge-success: #1a7f37;
-  --nudge-danger: #c42b1c;
+  --nudge-success: #15803d;
+  --nudge-danger: #b91c1c;
+  --nudge-warning: #b45309;
+  --nudge-mark: #fff4c2;
+  --nudge-var-fg: #6d28d9;
+  --nudge-var-bg: #f3efff;
+  --nudge-shadow: 0 8px 24px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.06);
 }
 
 @media (prefers-color-scheme: dark) {
   :where(:root) {
-    --nudge-accent: #ececf0;
-    --nudge-bg: #141416;
-    --nudge-fg: #ececf0;
-    --nudge-muted: #9a9aa4;
-    --nudge-border: #2a2a30;
-    --nudge-success: #4ac26b;
-    --nudge-danger: #ff7b6b;
+    --nudge-accent: #ededed;
+    --nudge-bg: #111111;
+    --nudge-fg: #ededed;
+    --nudge-muted: #9a9a9a;
+    --nudge-border: #2a2a2a;
+    --nudge-success: #4ade80;
+    --nudge-danger: #f87171;
+    --nudge-warning: #fbbf24;
+    --nudge-mark: #4d4012;
+    --nudge-var-fg: #c4b5fd;
+    --nudge-var-bg: #2e2152;
+    --nudge-shadow: 0 8px 24px rgb(0 0 0 / 0.5), 0 0 0 1px #2a2a2a;
   }
 }
 
 /* An app's own theme wins over the OS: `data-theme` or a `.dark` / `.light` class on an ancestor (next-themes,
    Tailwind), and the component's `colorScheme` prop (data-nudge-scheme) over both, being the closest. */
 :where([data-theme="dark"], .dark, [data-nudge-scheme="dark"]) {
-  --nudge-accent: #ececf0;
-  --nudge-bg: #141416;
-  --nudge-fg: #ececf0;
-  --nudge-muted: #9a9aa4;
-  --nudge-border: #2a2a30;
-  --nudge-success: #4ac26b;
-  --nudge-danger: #ff7b6b;
+  --nudge-accent: #ededed;
+  --nudge-bg: #111111;
+  --nudge-fg: #ededed;
+  --nudge-muted: #9a9a9a;
+  --nudge-border: #2a2a2a;
+  --nudge-success: #4ade80;
+  --nudge-danger: #f87171;
+  --nudge-warning: #fbbf24;
+  --nudge-mark: #4d4012;
+  --nudge-var-fg: #c4b5fd;
+  --nudge-var-bg: #2e2152;
+  --nudge-shadow: 0 8px 24px rgb(0 0 0 / 0.5), 0 0 0 1px #2a2a2a;
 }
 
 :where([data-theme="light"], .light, [data-nudge-scheme="light"]) {
-  --nudge-accent: #18181b;
+  --nudge-accent: #0a0a0a;
   --nudge-bg: #ffffff;
-  --nudge-fg: #18181b;
-  --nudge-muted: #6b6b74;
-  --nudge-border: #e6e6ea;
-  --nudge-success: #1a7f37;
-  --nudge-danger: #c42b1c;
+  --nudge-fg: #0a0a0a;
+  --nudge-muted: #6b6b6b;
+  --nudge-border: #e5e5e5;
+  --nudge-success: #15803d;
+  --nudge-danger: #b91c1c;
+  --nudge-warning: #b45309;
+  --nudge-mark: #fff4c2;
+  --nudge-var-fg: #6d28d9;
+  --nudge-var-bg: #f3efff;
+  --nudge-shadow: 0 8px 24px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.06);
 }
 
 .nudge-admin,
 .nudge-prefs {
   /* Derived here, not on :root, so they follow a --nudge-fg or --nudge-bg set on the component itself. */
-  --nudge-subtle: color-mix(in srgb, var(--nudge-fg) 4%, var(--nudge-bg));
-  --nudge-track: color-mix(in srgb, var(--nudge-fg) 7%, var(--nudge-bg));
+  --nudge-subtle: color-mix(in srgb, var(--nudge-fg) 2.5%, var(--nudge-bg));
+  --nudge-track: color-mix(in srgb, var(--nudge-fg) 5%, var(--nudge-bg));
+  --nudge-hairline: color-mix(in srgb, var(--nudge-border) 65%, var(--nudge-bg));
+  --nudge-faint: color-mix(in srgb, var(--nudge-fg) 42%, var(--nudge-bg));
+  --nudge-soft: color-mix(in srgb, var(--nudge-fg) 72%, var(--nudge-bg));
   color: var(--nudge-fg);
   font-family: var(--nudge-font);
   font-size: 14px;
@@ -67,6 +90,8 @@
   background: var(--nudge-bg);
   border: 1px solid var(--nudge-border);
   border-radius: var(--nudge-radius);
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .nudge-admin *,
@@ -84,8 +109,7 @@
   outline-offset: 2px;
 }
 
-.nudge-sr,
-.nudge-seq-counts dt {
+.nudge-sr {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -94,28 +118,41 @@
   white-space: nowrap;
 }
 
-/* Tabs */
+.nudge-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Head: the tabs, and how many emails the next run has due. */
+.nudge-head {
+  display: flex;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 48px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--nudge-hairline);
+}
+
 .nudge-tabs {
   display: flex;
   gap: 4px;
-  padding: 0 12px;
+  min-width: 0;
   overflow-x: auto;
-  border-bottom: 1px solid var(--nudge-border);
 }
 
 .nudge-tab {
-  min-height: 44px;
-  margin-bottom: -1px;
-  padding: 0 8px;
+  padding: 6px 10px;
   color: var(--nudge-muted);
   background: none;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-radius: 6px;
   font: inherit;
-  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 120ms ease;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
 }
 
 .nudge-tab:hover,
@@ -124,19 +161,36 @@
 }
 
 .nudge-tab[aria-selected="true"] {
-  border-bottom-color: var(--nudge-accent);
+  background: var(--nudge-track);
+  font-weight: 500;
 }
 
-.nudge-tab:focus-visible {
-  outline-offset: -2px;
+.nudge-head-due {
+  margin-left: auto;
+  color: var(--nudge-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .nudge-panel {
   min-width: 0;
-  padding: 20px;
+  padding: 22px 32px 32px;
 }
 
 /* Text */
+.nudge-summary {
+  margin: 0 0 18px;
+  color: var(--nudge-muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-wrap: pretty;
+}
+
+.nudge-summary strong {
+  color: var(--nudge-fg);
+  font-weight: 500;
+}
+
 .nudge-note {
   margin: 0;
   padding: 8px 0;
@@ -144,9 +198,16 @@
   text-wrap: pretty;
 }
 
-.nudge-muted,
-.nudge-zero {
+.nudge-muted {
   color: var(--nudge-muted);
+}
+
+.nudge-faint {
+  color: var(--nudge-faint);
+}
+
+.nudge-strong {
+  font-weight: 500;
 }
 
 .nudge-bad,
@@ -158,45 +219,74 @@
   color: var(--nudge-success);
 }
 
+.nudge-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .nudge-id {
-  color: var(--nudge-muted);
+  color: var(--nudge-soft);
   font-family: var(--nudge-mono);
   font-size: 12px;
 }
 
 .nudge-org {
   display: block;
-  color: var(--nudge-muted);
-  font-size: 12px;
+  color: var(--nudge-faint);
 }
 
 .nudge-subtitle {
-  margin: 28px 0 4px;
-  font-size: 13px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 30px 0 4px;
+  font-size: 14px;
   font-weight: 600;
 }
 
+.nudge-subtitle .nudge-muted {
+  font-size: 13px;
+  font-weight: 400;
+}
+
 .nudge-footnote {
-  margin: 24px 0 0;
-  color: var(--nudge-muted);
-  font-size: 12px;
+  margin: 22px 0 0;
+  color: var(--nudge-faint);
   text-wrap: pretty;
 }
 
-/* Buttons and fields: 30px to the eye, 44px to the finger. */
+.nudge-two {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.nudge-trunc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nudge-nowrap,
+.nudge-table time {
+  white-space: nowrap;
+}
+
+/* Buttons and fields */
 .nudge-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 30px;
+  height: 34px;
   padding: 0 12px;
   color: var(--nudge-fg);
   background: var(--nudge-bg);
   border: 1px solid var(--nudge-border);
-  border-radius: calc(var(--nudge-radius) - 2px);
+  border-radius: 8px;
   font: inherit;
-  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -207,19 +297,20 @@
     transform 160ms ease-out;
 }
 
+/* 44px to the finger. */
 .nudge-btn::after {
   content: "";
   position: absolute;
-  inset: -7px -2px;
-}
-
-.nudge-btn:active:not(:disabled) {
-  transform: scale(0.96);
+  inset: -6px -2px;
 }
 
 .nudge-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.nudge-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 @media (hover: hover) {
@@ -233,7 +324,6 @@
 
   .nudge-btn--danger:hover:not(:disabled) {
     background: color-mix(in srgb, var(--nudge-danger) 6%, var(--nudge-bg));
-    border-color: color-mix(in srgb, var(--nudge-danger) 40%, var(--nudge-border));
   }
 
   .nudge-btn--danger-solid:hover:not(:disabled) {
@@ -242,6 +332,7 @@
 
   .nudge-btn--quiet:hover:not(:disabled) {
     color: var(--nudge-fg);
+    background: transparent;
   }
 }
 
@@ -253,6 +344,7 @@
 
 .nudge-btn--danger {
   color: var(--nudge-danger);
+  border-color: color-mix(in srgb, var(--nudge-danger) 30%, var(--nudge-bg));
 }
 
 .nudge-btn--danger-solid {
@@ -262,41 +354,80 @@
 }
 
 .nudge-btn--quiet {
-  color: var(--nudge-muted);
+  color: var(--nudge-soft);
   background: transparent;
   border-color: transparent;
 }
 
-.nudge-btn[aria-pressed="true"] {
+.nudge-btn--block {
+  width: 100%;
+  height: 36px;
+}
+
+.nudge-link {
+  padding: 0;
+  color: var(--nudge-soft);
+  background: none;
+  border: 0;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nudge-link:hover {
+  color: var(--nudge-fg);
+}
+
+.nudge-icon-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--nudge-muted);
+  background: none;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.nudge-icon-btn:hover {
   color: var(--nudge-fg);
   background: var(--nudge-track);
 }
 
 .nudge-input,
 .nudge-select {
-  height: 30px;
+  height: 34px;
   color: var(--nudge-fg);
   background-color: var(--nudge-bg);
   border: 1px solid var(--nudge-border);
-  border-radius: calc(var(--nudge-radius) - 2px);
+  border-radius: 8px;
   font: inherit;
-  font-size: 13px;
 }
 
 .nudge-input {
+  width: 100%;
+  min-width: 0;
   padding: 0 10px;
 }
 
+.nudge-input:focus {
+  border-color: var(--nudge-faint);
+}
+
 .nudge-input::placeholder {
-  color: var(--nudge-muted);
+  color: var(--nudge-faint);
 }
 
 .nudge-select {
   padding: 0 28px 0 10px;
   /* A chevron drawn in currentColor, so it follows the theme without an image. */
   background-image:
-    linear-gradient(45deg, transparent 50%, currentColor 50%),
-    linear-gradient(135deg, currentColor 50%, transparent 50%);
+    linear-gradient(45deg, transparent 50%, var(--nudge-faint) 50%),
+    linear-gradient(135deg, var(--nudge-faint) 50%, transparent 50%);
   background-position:
     calc(100% - 14px) 52%,
     calc(100% - 10px) 52%;
@@ -311,270 +442,612 @@
   background: var(--nudge-bg);
 }
 
+/* A segmented control: buttons in a grey track, the pressed one raised. */
+.nudge-segmented {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 3px;
+  background: var(--nudge-track);
+  border: 0;
+  border-radius: 9px;
+}
+
+.nudge-segmented > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  color: var(--nudge-soft);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nudge-segmented > button:hover {
+  color: var(--nudge-fg);
+}
+
+.nudge-segmented > button[aria-pressed="true"] {
+  color: var(--nudge-fg);
+  background: var(--nudge-bg);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 0 0 1px rgb(0 0 0 / 0.04);
+  font-weight: 500;
+}
+
+.nudge-segmented--wide {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+}
+
+.nudge-count {
+  color: var(--nudge-faint);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.nudge-count.nudge-bad {
+  color: var(--nudge-danger);
+}
+
 .nudge-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 20px;
-  margin-bottom: 20px;
-}
-
-.nudge-filter {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
-  color: var(--nudge-muted);
-  font-size: 13px;
+  margin-bottom: 6px;
 }
 
 .nudge-confirm {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding: 8px 8px 8px 14px;
+  gap: 8px 12px;
+  margin: 0 0 14px;
+  padding: 10px 12px 10px 16px;
   background: var(--nudge-subtle);
   border: 1px solid var(--nudge-border);
-  border-radius: var(--nudge-radius);
+  border-radius: 10px;
 }
 
-.nudge-confirm span {
-  margin-right: auto;
-  font-weight: 500;
+.nudge-confirm > span {
+  flex: 1 1 16rem;
   text-wrap: pretty;
 }
 
 .nudge-confirm--danger {
-  background: color-mix(in srgb, var(--nudge-danger) 5%, var(--nudge-bg));
-  border-color: color-mix(in srgb, var(--nudge-danger) 30%, var(--nudge-border));
+  margin-top: 16px;
+  background: color-mix(in srgb, var(--nudge-danger) 4%, var(--nudge-bg));
+  border-color: color-mix(in srgb, var(--nudge-danger) 28%, var(--nudge-bg));
 }
 
-/* Sequences: one grid per row, the same columns in every row, so the counts line up under one header. */
-.nudge-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.nudge-seq {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 22rem);
-  align-items: start;
-  gap: 10px 24px;
-  padding: 16px 0;
-  border-top: 1px solid var(--nudge-border);
-}
-
-.nudge-list > .nudge-seq:last-child {
-  padding-bottom: 0;
-}
-
-.nudge-seq--head {
-  padding: 0 0 8px;
-  border-top: 0;
-  color: var(--nudge-muted);
-  font-size: 12px;
-}
-
-.nudge-seq--head .nudge-seq-counts > span {
-  text-align: right;
-}
-
-.nudge-seq-title {
-  min-width: 0;
-}
-
-.nudge-seq-name {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.nudge-seq-title .nudge-id {
-  margin-left: 8px;
-}
-
-.nudge-seq-desc {
-  margin: 2px 0 0;
-  color: var(--nudge-muted);
-  text-wrap: pretty;
-}
-
-.nudge-seq-counts {
-  grid-column: 3;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.nudge-seq-counts > div {
-  text-align: right;
-}
-
-.nudge-seq-counts dd {
-  margin: 0;
-}
-
-.nudge-seq-wide {
-  grid-column: 1 / -1;
-}
-
-/* Mode: a segmented control of three toggle buttons. */
-.nudge-seg {
-  grid-column: 2;
-  display: inline-flex;
-  gap: 2px;
-  min-width: 0;
-  margin: 0;
-  padding: 2px;
-  border: 0;
-  background: var(--nudge-track);
-  border-radius: calc(var(--nudge-radius) - 1px);
-}
-
-.nudge-seg-item {
-  display: inline-flex;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.nudge-seg-item:focus-visible {
-  outline: none;
-}
-
-.nudge-seg-item span {
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 10px;
-  color: var(--nudge-muted);
-  border-radius: calc(var(--nudge-radius) - 3px);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition:
-    color 120ms ease,
-    background-color 120ms ease;
-}
-
-.nudge-seg-item:hover span {
-  color: var(--nudge-fg);
-}
-
-.nudge-seg-item[aria-pressed="true"] span {
-  color: var(--nudge-fg);
-  background: var(--nudge-bg);
-  box-shadow:
-    0 0 0 1px var(--nudge-border),
-    0 1px 2px rgb(0 0 0 / 0.06);
-}
-
-.nudge-seg-item--live[aria-pressed="true"] span {
-  color: var(--nudge-success);
-}
-
-.nudge-seg-item:focus-visible span {
-  outline: 2px solid var(--nudge-accent);
-  outline-offset: 1px;
-}
-
-/* Steps: a timeline, one node per step on a hairline. */
-.nudge-steps {
-  grid-column: 1 / 3;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.nudge-steps > li {
-  position: relative;
-  padding-left: 14px;
-}
-
-.nudge-steps > li::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 3px;
-  width: 1px;
-  background: var(--nudge-border);
-}
-
-.nudge-steps > li:first-child::before {
-  top: 50%;
-}
-
-.nudge-steps > li:last-child::before {
-  bottom: 50%;
-}
-
-.nudge-steps > li::after {
-  content: "";
-  position: absolute;
-  top: calc(50% - 3.5px);
-  left: 0;
-  width: 7px;
-  height: 7px;
-  background: var(--nudge-bg);
+.nudge-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px var(--nudge-muted);
+  background: var(--nudge-faint);
 }
 
-.nudge-step {
+/* Sequences: a ledger, one grid per row, the same columns in every row. */
+.nudge-ledger-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px 72px 80px 64px 112px;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 0;
+}
+
+.nudge-ledger-head {
+  padding: 10px 0;
+  color: var(--nudge-muted);
+  border-bottom: 1px solid var(--nudge-hairline);
+  font-size: 12px;
+}
+
+.nudge-ledger-head-name {
+  padding-left: 40px;
+}
+
+.nudge-ledger-item {
+  border-bottom: 1px solid var(--nudge-hairline);
+}
+
+.nudge-ledger-title {
   display: flex;
   align-items: center;
-  gap: 12px;
-  width: 100%;
-  max-width: 22rem;
-  min-height: 32px;
-  padding: 4px 8px;
-  color: var(--nudge-fg);
+  gap: 16px;
+  min-width: 0;
+  padding: 0;
+  color: inherit;
   background: none;
   border: 0;
-  border-radius: calc(var(--nudge-radius) - 2px);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease;
 }
 
-.nudge-step:hover,
-.nudge-step[aria-expanded="true"] {
-  background: var(--nudge-subtle);
+.nudge-ledger-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-.nudge-step-when {
-  min-width: 3.75rem;
-  font-variant-numeric: tabular-nums;
+.nudge-ledger-name > :first-child {
+  font-weight: 500;
+}
+
+.nudge-ledger-name > span {
+  overflow-wrap: anywhere;
 }
 
 .nudge-chevron {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  color: var(--nudge-faint);
+  stroke-width: 1.6;
+  transition: transform 150ms ease;
+}
+
+.nudge-ledger-title[aria-expanded="true"] .nudge-chevron {
+  transform: rotate(90deg);
+}
+
+/* Thirty bars, today the darkest. */
+.nudge-spark {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  height: 26px;
+}
+
+.nudge-spark-slot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 6px;
+  height: 100%;
+}
+
+.nudge-spark-bar {
+  width: 4px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--nudge-fg) 19%, var(--nudge-bg));
+}
+
+.nudge-spark-gap {
+  width: 4px;
+  height: 1px;
+  background: var(--nudge-hairline);
+}
+
+.nudge-spark--muted .nudge-spark-bar {
+  background: color-mix(in srgb, var(--nudge-fg) 11%, var(--nudge-bg));
+}
+
+.nudge-spark-slot[data-today] .nudge-spark-bar,
+.nudge-spark-slot[data-hover] .nudge-spark-bar {
+  background: var(--nudge-fg);
+}
+
+.nudge-spark--muted .nudge-spark-slot[data-today] .nudge-spark-bar {
+  background: color-mix(in srgb, var(--nudge-fg) 36%, var(--nudge-bg));
+}
+
+.nudge-spark--muted .nudge-spark-slot[data-hover] .nudge-spark-bar {
+  background: var(--nudge-muted);
+}
+
+.nudge-tip {
+  position: absolute;
+  bottom: 34px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 10px;
+  color: var(--nudge-bg);
+  background: var(--nudge-fg);
+  border-radius: 8px;
+  box-shadow: 0 6px 16px rgb(0 0 0 / 0.14);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.nudge-tip-date {
+  font-weight: 400;
+  opacity: 0.65;
+}
+
+/* Mode: a dot and a word, opening a menu. */
+.nudge-mode {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.nudge-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: -8px;
+  padding: 4px 8px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nudge-mode-btn:hover,
+.nudge-mode-btn[aria-expanded="true"] {
+  background: var(--nudge-track);
+}
+
+.nudge-mode-btn svg {
+  color: var(--nudge-faint);
+  stroke-width: 1.6;
+}
+
+.nudge-mode--live {
+  color: var(--nudge-success);
+}
+
+.nudge-mode--live .nudge-dot {
+  background: var(--nudge-success);
+}
+
+.nudge-mode--dry_run {
+  color: var(--nudge-soft);
+}
+
+.nudge-mode--dry_run .nudge-dot {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--nudge-faint);
+}
+
+.nudge-mode--off {
+  color: var(--nudge-faint);
+}
+
+.nudge-mode--off .nudge-dot {
+  background: color-mix(in srgb, var(--nudge-fg) 17%, var(--nudge-bg));
+}
+
+.nudge-menu {
+  position: absolute;
+  margin: 0;
+  min-inline-size: 0;
+  top: calc(100% + 6px);
+  right: -8px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  width: 250px;
+  padding: 4px;
+  background: var(--nudge-bg);
+  border: 1px solid var(--nudge-border);
+  border-radius: 10px;
+  box-shadow: var(--nudge-shadow);
+}
+
+.nudge-menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  background: none;
+  border: 0;
+  border-radius: 7px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nudge-menu-item:hover {
+  background: var(--nudge-track);
+}
+
+.nudge-menu-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.nudge-menu-item[aria-pressed="true"] .nudge-menu-label::after {
+  content: "✓";
   margin-left: auto;
+  color: var(--nudge-fg);
+}
+
+.nudge-menu-help {
+  padding-left: 14px;
   color: var(--nudge-muted);
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  transition: transform 160ms ease-out;
 }
 
-.nudge-step[aria-expanded="true"] .nudge-chevron {
-  transform: rotate(180deg);
+/* An open sequence: its steps in a hairline box. */
+.nudge-steps-panel {
+  margin: 0 0 18px 40px;
+  overflow: hidden;
+  border: 1px solid var(--nudge-hairline);
+  border-radius: 10px;
 }
 
-/* Preview */
+.nudge-step-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) 88px 92px 72px auto;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--nudge-hairline);
+}
+
+.nudge-step-day {
+  color: var(--nudge-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nudge-step-subject {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.nudge-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 14px;
+}
+
+.nudge-steps-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0;
+  padding: 11px 16px;
+  color: var(--nudge-muted);
+  background: var(--nudge-subtle);
+}
+
+.nudge-steps-foot strong {
+  color: var(--nudge-fg);
+  font-weight: 400;
+}
+
+/* Emails: a picker, then the playground beside the email. */
+.nudge-emails {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.nudge-picker {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.nudge-emails-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.nudge-card {
+  border: 1px solid var(--nudge-hairline);
+  border-radius: 12px;
+}
+
+.nudge-card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.nudge-play {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 14px;
+  width: 300px;
+  padding: 18px;
+}
+
+.nudge-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.nudge-field-label {
+  margin: 0;
+  color: var(--nudge-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.nudge-inline {
+  display: flex;
+  gap: 8px;
+}
+
+.nudge-person-pick {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.nudge-person-pick strong {
+  font-weight: 500;
+}
+
+.nudge-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--nudge-hairline);
+}
+
+.nudge-facts dt {
+  color: var(--nudge-muted);
+}
+
+.nudge-facts dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.nudge-play-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.nudge-mail {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nudge-mail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--nudge-hairline);
+}
+
+.nudge-avatar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  color: var(--nudge-bg);
+  background: var(--nudge-fg);
+  border-radius: 8px;
+  font-weight: 600;
+}
+
+.nudge-mail-who {
+  display: flex;
+  flex: 1 1 10rem;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nudge-mail-who strong {
+  font-weight: 500;
+}
+
+.nudge-mail-subject {
+  margin: 0;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--nudge-hairline);
+  font-size: 15px;
+  font-weight: 600;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.nudge-mail-note {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--nudge-hairline);
+}
+
+.nudge-mail-well {
+  display: flex;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+  background: var(--nudge-subtle);
+}
+
+.nudge-var {
+  color: inherit;
+}
+
+.nudge-var--values {
+  background: var(--nudge-mark);
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px var(--nudge-mark);
+}
+
+.nudge-var--variables {
+  padding: 1px 4px;
+  color: var(--nudge-var-fg);
+  background: var(--nudge-var-bg);
+  border-radius: 4px;
+  font-family: var(--nudge-mono);
+  font-size: 0.86em;
+  font-weight: 500;
+}
+
+/* Emails are written for a white page, whatever the admin's theme: a sheet in a neutral well. */
+.nudge-frame,
+.nudge-text {
+  display: block;
+  width: 100%;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--nudge-border);
+}
+
+.nudge-frame {
+  height: 420px;
+  background: #ffffff;
+  border: 0;
+}
+
+.nudge-frame--desktop {
+  max-width: 640px;
+}
+
+.nudge-frame--phone {
+  width: 375px;
+  max-width: 100%;
+}
+
+.nudge-frame[hidden] {
+  display: none;
+}
+
+.nudge-text {
+  max-height: 420px;
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  background: var(--nudge-bg);
+  font-family: var(--nudge-mono);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* NudgeEmailPreview: one email on its own. */
 .nudge-preview {
   overflow: hidden;
   border: 1px solid var(--nudge-border);
@@ -615,38 +1088,7 @@
   background: var(--nudge-subtle);
 }
 
-/* Emails are written for a white page, whatever the admin's theme: a sheet in a neutral well. */
-.nudge-frame,
-.nudge-text {
-  display: block;
-  width: 100%;
-  border-radius: calc(var(--nudge-radius) - 2px);
-  box-shadow: 0 0 0 1px var(--nudge-border);
-}
-
-.nudge-frame {
-  height: 420px;
-  background: #ffffff;
-  border: 0;
-}
-
-.nudge-frame[hidden] {
-  display: none;
-}
-
-.nudge-text {
-  max-height: 420px;
-  margin: 0;
-  padding: 14px;
-  overflow: auto;
-  background: var(--nudge-bg);
-  font-family: var(--nudge-mono);
-  font-size: 13px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* Tables: hairlines only, edge to edge with the panel, scrolling inside it, never the page. */
+/* Tables (next run): hairlines only, scrolling inside the panel, never the page. */
 .nudge-scroll {
   max-width: 100%;
   overflow-x: auto;
@@ -655,23 +1097,24 @@
 .nudge-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
 .nudge-table th,
 .nudge-table td {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--nudge-border);
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--nudge-hairline);
   text-align: left;
   vertical-align: middle;
 }
 
 .nudge-table thead th {
-  padding-top: 0;
+  padding-top: 10px;
+  padding-bottom: 10px;
   color: var(--nudge-muted);
+  border-bottom-color: var(--nudge-border);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 
@@ -687,32 +1130,139 @@
   padding-right: 0;
 }
 
-.nudge-table tbody tr:last-child > * {
-  border-bottom: 0;
-}
-
-.nudge-table .nudge-num,
-.nudge-table .nudge-end {
+.nudge-table .nudge-num {
   text-align: right;
 }
 
-.nudge-table .nudge-btn--quiet {
-  margin: -6px -8px -6px 0;
-  padding: 0 8px;
+.nudge-table td.nudge-strong {
+  font-weight: 600;
 }
 
-.nudge-nowrap,
-.nudge-table time {
+/* Sent: the list by day, and the detail of one send beside it. */
+.nudge-sends--open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 24px;
+}
+
+.nudge-sends-list {
+  min-width: 0;
+}
+
+.nudge-search-field {
+  position: relative;
+  display: flex;
+  flex: 0 1 260px;
+  min-width: 0;
+}
+
+.nudge-search-field svg {
+  position: absolute;
+  top: 10px;
+  left: 11px;
+  color: var(--nudge-faint);
+  stroke-width: 1.6;
+  pointer-events: none;
+}
+
+.nudge-search-field .nudge-input {
+  padding-left: 31px;
+}
+
+.nudge-status-filter {
+  margin-left: auto;
+}
+
+.nudge-day-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 16px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.nudge-day-head .nudge-muted {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.nudge-send {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1.5fr) minmax(0, 2.4fr) 88px;
+  align-items: center;
+  gap: 16px;
+  width: calc(100% + 24px);
+  margin: 0 -12px;
+  padding: 10px 12px;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nudge-send:hover {
+  background: var(--nudge-subtle);
+}
+
+.nudge-send[aria-pressed="true"] {
+  background: var(--nudge-track);
+}
+
+.nudge-send-time {
+  color: var(--nudge-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.nudge-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
   white-space: nowrap;
 }
 
-.nudge-trunc {
-  display: inline-block;
-  max-width: 28ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
+.nudge-status--sent .nudge-dot {
+  background: var(--nudge-success);
+}
+
+.nudge-status--dry_run,
+.nudge-status--claimed {
+  color: var(--nudge-muted);
+}
+
+.nudge-status--dry_run .nudge-dot,
+.nudge-status--claimed .nudge-dot {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--nudge-faint);
+}
+
+.nudge-status--failed {
+  color: var(--nudge-danger);
+}
+
+.nudge-status--failed .nudge-dot {
+  background: var(--nudge-danger);
+}
+
+.nudge-status--stuck {
+  color: var(--nudge-warning);
+}
+
+.nudge-status--stuck .nudge-dot {
+  background: var(--nudge-warning);
+}
+
+.nudge-empty {
+  margin: 0;
+  padding: 60px 0;
+  color: var(--nudge-muted);
+  text-align: center;
 }
 
 .nudge-pager {
@@ -721,8 +1271,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 12px;
-  font-size: 13px;
+  margin-top: 16px;
 }
 
 .nudge-pager > span {
@@ -730,57 +1279,178 @@
   font-variant-numeric: tabular-nums;
 }
 
+.nudge-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  margin: -22px -32px -32px 0;
+  padding: 22px 24px 32px;
+  background: var(--nudge-subtle);
+  border-left: 1px solid var(--nudge-hairline);
+}
+
+.nudge-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.nudge-detail-head > .nudge-two {
+  flex: 1;
+  gap: 4px;
+}
+
+.nudge-detail-head .nudge-status {
+  justify-content: flex-start;
+  font-weight: 500;
+}
+
+.nudge-detail-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+/* Focused when the panel opens, so a screen reader starts there; it is not a control. */
+.nudge-detail-title:focus {
+  outline: none;
+}
+
+.nudge-callout {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid;
+  border-radius: 10px;
+  text-wrap: pretty;
+}
+
+.nudge-callout--bad {
+  background: color-mix(in srgb, var(--nudge-danger) 4%, var(--nudge-bg));
+  border-color: color-mix(in srgb, var(--nudge-danger) 28%, var(--nudge-bg));
+}
+
+.nudge-callout--warn {
+  background: color-mix(in srgb, var(--nudge-warning) 6%, var(--nudge-bg));
+  border-color: color-mix(in srgb, var(--nudge-warning) 30%, var(--nudge-bg));
+}
+
+.nudge-props {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+}
+
+.nudge-props dt {
+  color: var(--nudge-muted);
+}
+
+.nudge-props dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.nudge-timeline {
+  margin-top: 8px;
+}
+
+.nudge-event {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+
+.nudge-event .nudge-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+}
+
+.nudge-event > :last-child {
+  font-variant-numeric: tabular-nums;
+}
+
+.nudge-event--ok .nudge-dot {
+  background: var(--nudge-fg);
+}
+
+.nudge-event--bad .nudge-dot {
+  background: var(--nudge-danger);
+}
+
+.nudge-event--warn .nudge-dot {
+  background: var(--nudge-warning);
+}
+
+.nudge-event--idle .nudge-dot {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--nudge-faint);
+}
+
 /* People */
+.nudge-people {
+  display: flex;
+  flex-direction: column;
+}
+
 .nudge-search {
   display: flex;
   gap: 8px;
-  max-width: 30rem;
+  max-width: 560px;
 }
 
-.nudge-search-field {
-  position: relative;
-  display: flex;
+.nudge-search .nudge-search-field {
   flex: 1;
-  min-width: 0;
-}
-
-.nudge-search-field svg {
-  position: absolute;
-  top: 8px;
-  left: 10px;
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: var(--nudge-muted);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  pointer-events: none;
-}
-
-.nudge-search-field .nudge-input {
-  width: 100%;
-  padding-left: 31px;
 }
 
 .nudge-person {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px 24px;
-  margin-top: 24px;
+  align-items: center;
+  gap: 12px 14px;
+  margin-top: 22px;
+}
+
+.nudge-initials {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  color: var(--nudge-soft);
+  background: var(--nudge-track);
+  border-radius: 50%;
+  font-weight: 600;
 }
 
 .nudge-person-who {
+  flex: 1 1 14rem;
   min-width: 0;
 }
 
 .nudge-person h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
+}
+
+.nudge-person h3 .nudge-bad {
+  font-size: 13px;
 }
 
 .nudge-person p {
@@ -792,6 +1462,29 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.nudge-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px;
+  margin-top: 22px;
+}
+
+.nudge-col-title {
+  margin: 0;
+  padding-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.nudge-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 1px solid var(--nudge-hairline);
 }
 
 /* Preferences: one row per list, a switch that saves at once. */
@@ -860,53 +1553,117 @@
   cursor: default;
 }
 
-/* Narrow: the columns stack, and each count shows its own label. */
+/* Narrow: the rows stack, and each count shows its own label. */
 @container (max-width: 640px) {
+  .nudge-head {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
+  .nudge-head-due {
+    margin-left: 10px;
+  }
+
   .nudge-panel {
     padding: 16px;
   }
 
-  .nudge-seq {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .nudge-seq--head {
+  .nudge-ledger-head {
     display: none;
   }
 
-  .nudge-list > .nudge-seq:first-child {
-    padding-top: 0;
-    border-top: 0;
+  .nudge-ledger-row {
+    grid-template-columns: repeat(3, auto) 1fr;
+    gap: 10px 16px;
   }
 
-  .nudge-seg,
-  .nudge-seq-counts,
-  .nudge-steps {
-    grid-column: 1;
+  .nudge-ledger-title,
+  .nudge-spark {
+    grid-column: 1 / -1;
   }
 
-  .nudge-seg {
-    justify-self: start;
+  .nudge-spark {
+    margin-left: 40px;
   }
 
-  .nudge-seq-counts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 16px;
+  .nudge-ledger-row > .nudge-num {
+    text-align: left;
   }
 
-  .nudge-seq-counts > div {
-    display: flex;
-    gap: 6px;
+  .nudge-ledger-sent {
+    margin-left: 40px;
   }
 
-  .nudge-seq-counts dt {
+  .nudge-ledger-row .nudge-sr {
     position: static;
     width: auto;
     height: auto;
     overflow: visible;
     clip-path: none;
     color: var(--nudge-muted);
+  }
+
+  .nudge-steps-panel {
+    margin-left: 0;
+  }
+
+  .nudge-step-row {
+    grid-template-columns: 52px minmax(0, 1fr);
+    gap: 6px 12px;
+  }
+
+  .nudge-step-row > .nudge-num,
+  .nudge-step-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+    text-align: left;
+  }
+
+  .nudge-step-row > .nudge-num:empty {
+    display: none;
+  }
+
+  .nudge-emails-body {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .nudge-play {
+    width: auto;
+  }
+
+  .nudge-mail-well {
+    padding: 12px;
+  }
+
+  .nudge-sends--open {
+    display: block;
+  }
+
+  .nudge-status-filter {
+    margin-left: 0;
+    overflow-x: auto;
+  }
+
+  .nudge-send {
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 2px 12px;
+  }
+
+  .nudge-send > :nth-child(n + 3) {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .nudge-detail {
+    margin: 16px -16px -16px;
+    padding: 18px 16px 24px;
+    border-top: 1px solid var(--nudge-hairline);
+    border-left: 0;
+  }
+
+  .nudge-columns {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   /* The lists of people and emails: one stacked row per entry, each cell after its column's name (data-label). */

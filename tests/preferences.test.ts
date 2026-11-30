@@ -236,6 +236,7 @@ describe("admin user record, admin unsubscribe and export", () => {
       id: carol.id,
       email: "carol@example.com",
       name: "carol@example.com",
+      emailVerified: false,
       createdAt: expect.any(Date),
     });
     expect(byEmail.activity.map((a) => a.event).sort()).toEqual(["login", "opened"]);

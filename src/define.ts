@@ -9,6 +9,7 @@ import type {
   Recipients,
   SequenceDef,
   StepDef,
+  StepPreview,
   StopFn,
   Template,
   Trigger,
@@ -46,12 +47,13 @@ export const last = (event: string): Trigger => ({ kind: "last", event });
 /**
  * Defines one email of a sequence.
  * @param after - Delay after the anchor, such as "5d".
- * @param opts - The step id, the template, the category (default "marketing") and optional preview data.
+ * @param opts - The step id, the template, the category (default "marketing") and the sample values the admin
+ * renders it with (`preview`: name, locale, data, labels, organization; optional).
  * @returns The step definition with its delay in milliseconds.
  */
 export function step<D = Record<string, unknown>>(
   after: Duration,
-  opts: { id: string; template: Template<D>; category?: Category; preview?: Record<string, unknown> },
+  opts: { id: string; template: Template<D>; category?: Category; preview?: StepPreview },
 ): StepDef {
   return {
     // The id is part of the send key: a stable id lets steps be inserted or removed without resending.
