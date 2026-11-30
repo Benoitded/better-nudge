@@ -38,6 +38,8 @@ const auth = betterAuth({
 await (await getMigrations(auth.options)).runMigrations();
 userId = (await auth.api.signUpEmail({ body: { email: "smoke@example.com", password: "password-1234", name: "S" } }))
   .user.id;
+// Marketing steps skip unverified addresses by default.
+await (await auth.$context).internalAdapter.updateUser(userId, { emailVerified: true });
 const first = await auth.api.nudgeRun();
 const second = await auth.api.nudgeRun();
 assert.equal(first.perSequence.smoke.sent, 1);
