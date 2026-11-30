@@ -26,6 +26,7 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
   const claimed = await store.claimSend({
     key,
     userId: user.id,
+    organizationId: candidate.organizationId ?? null,
     sequence: seq.id,
     step: step.id,
     anchor: candidate.anchor,
@@ -53,6 +54,7 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
       step,
       {
         user,
+        ...(e.organization ? { organization: e.organization } : {}),
         data: candidate.data ?? {},
         sequence: seq.id,
         step: step.id,
@@ -251,6 +253,8 @@ export async function planNudges(store: Store, opts: Resolved, now = new Date())
           step: seq.steps[e.stepIndex].id,
           userId: e.candidate.userId,
           email: e.user?.email ?? null,
+          organizationId: e.candidate.organizationId ?? null,
+          organizationName: e.organization?.name ?? null,
           anchor: e.candidate.anchor.toISOString(),
           dueAt: e.dueAt.toISOString(),
           skip: null,

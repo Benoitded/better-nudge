@@ -1,5 +1,15 @@
-export { last, on, sequence, step, ValidationError, validateSequences } from "./define";
+export {
+  last,
+  type OrganizationSequenceOptions,
+  on,
+  sequence,
+  step,
+  type UserSequenceOptions,
+  ValidationError,
+  validateSequences,
+} from "./define";
 export { parseDuration } from "./duration";
+export { NUDGE_ERROR_CODES, type NudgeErrorCode } from "./errors";
 export { nudge } from "./plugin";
 export { escapeHtml } from "./render";
 export { nudgeSchema } from "./schema";
@@ -10,12 +20,16 @@ export type {
   Duration,
   EmailContent,
   Mode,
+  NudgeMember,
   NudgeOptions,
+  NudgeOrganization,
   NudgeUser,
+  OrganizationCandidateInput,
   OutgoingEmail,
   Plan,
   PlanRow,
   Preferences,
+  Recipients,
   RunReport,
   SendContext,
   SendStatus,

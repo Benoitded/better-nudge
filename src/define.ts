@@ -1,7 +1,29 @@
 import { parseDuration } from "./duration";
-import type { Category, Duration, Mode, NudgeOptions, SequenceDef, StepDef, StopFn, Template, Trigger } from "./types";
+import type {
+  CandidateInput,
+  Category,
+  Duration,
+  Mode,
+  NudgeOptions,
+  OrganizationCandidateInput,
+  Recipients,
+  SequenceDef,
+  StepDef,
+  StopFn,
+  Template,
+  Trigger,
+} from "./types";
 
 export const NAME_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+/** Events the plugin records per person: they belong to person sequences only. */
+export const USER_EVENTS = new Set(["signup", "login", "email_verified"]);
+/** Events the plugin records per organization (with Better Auth's organization plugin): organization sequences only. */
+export const ORGANIZATION_EVENTS = new Set([
+  "organization.created",
+  "member.invited",
+  "member.added",
+  "member.removed",
+]);
 const DAY_MS = 86_400_000;
 
 /** A refused input (a bad event name, a bad sequence): the endpoints answer it with a 400. */
@@ -42,28 +64,45 @@ export function step<D = Record<string, unknown>>(
   };
 }
 
+interface SequenceOptionsBase {
+  label?: string;
+  description?: string;
+  start?: Trigger;
+  steps: StepDef[];
+  stopWhen?: Trigger | StopFn | Array<Trigger | StopFn>;
+  stillEligible?: StopFn;
+  mode?: Mode;
+}
+/** A sequence about a person: one email per person. */
+export interface UserSequenceOptions extends SequenceOptionsBase {
+  scope?: "user";
+  candidates?: (args: { now: Date; window: { from: Date; to: Date } }) => Promise<CandidateInput[]>;
+}
+/** A sequence about an organization (Better Auth's organization plugin): one email per recipient. */
+export interface OrganizationSequenceOptions extends SequenceOptionsBase {
+  scope: "organization";
+  candidates?: (args: { now: Date; window: { from: Date; to: Date } }) => Promise<OrganizationCandidateInput[]>;
+  /** Member roles, or a function returning user ids (default `["owner"]`). */
+  recipients?: Recipients;
+}
+
 /**
  * Defines a sequence of reminder emails.
  * @param id - Sequence id, matching /^[a-z0-9][a-z0-9_.-]{0,63}$/.
- * @param opts - start or candidates (exactly one), steps, stop conditions, mode (default "dry_run"), and the label and
- * description shown on the preferences page (optional).
+ * @param opts - scope (default "user"), start or candidates (exactly one), steps, stop conditions, recipients
+ * (organization scope, default ["owner"]), mode (default "dry_run"), and the label and description shown on the
+ * preferences page (optional).
  * @returns The sequence definition, with stopWhen normalized to an array.
  */
-export function sequence(
-  id: string,
-  opts: {
-    label?: string;
-    description?: string;
-    start?: Trigger;
-    candidates?: SequenceDef["candidates"];
-    steps: StepDef[];
-    stopWhen?: Trigger | StopFn | Array<Trigger | StopFn>;
-    stillEligible?: StopFn;
-    mode?: Mode;
-  },
-): SequenceDef {
-  const { stopWhen, mode, ...rest } = opts;
-  return { id, ...rest, stopWhen: stopWhen === undefined ? [] : [stopWhen].flat(), mode: mode ?? "dry_run" };
+export function sequence(id: string, opts: UserSequenceOptions | OrganizationSequenceOptions): SequenceDef {
+  const { stopWhen, mode, scope, ...rest } = opts;
+  return {
+    id,
+    ...rest,
+    scope: scope ?? "user",
+    stopWhen: stopWhen === undefined ? [] : [stopWhen].flat(),
+    mode: mode ?? "dry_run",
+  };
 }
 
 /**
@@ -81,6 +120,17 @@ export function validateSequences(seqs: SequenceDef[]): void {
     ids.add(s.id);
     if (s.steps.length === 0) throw new ValidationError(`${s.id} has no steps`);
     if (!s.start === !s.candidates) throw new ValidationError(`${s.id} needs exactly one of start or candidates`);
+    const org = s.scope === "organization";
+    if (s.scope !== "user" && !org) throw new ValidationError(`${s.id}: scope must be "user" or "organization"`);
+    if (s.recipients !== undefined) {
+      if (!org) throw new ValidationError(`${s.id}: recipients needs scope "organization"`);
+      const r = s.recipients;
+      if (
+        typeof r !== "function" &&
+        (!Array.isArray(r) || r.length === 0 || r.some((x) => typeof x !== "string" || !x))
+      )
+        throw new ValidationError(`${s.id}: recipients must be a non-empty list of roles or a function`);
+    }
     const stepIds = new Set<string>();
     for (const [i, st] of s.steps.entries()) {
       if (!st.id) throw new ValidationError(`sequence "${s.id}": every step needs an id`);
@@ -90,11 +140,12 @@ export function validateSequences(seqs: SequenceDef[]): void {
       if (i > 0 && st.afterMs < s.steps[i - 1].afterMs)
         throw new ValidationError(`steps of ${s.id} must be in ascending order`);
     }
-    if (s.start) checkTrigger(s.start);
+    if (s.start) checkTrigger(s.start, s);
     for (const w of s.stopWhen) {
       if (typeof w === "function") continue;
-      checkTrigger(w);
-      if (w.event === "signup") throw new ValidationError("signup cannot be a stop condition");
+      checkTrigger(w, s);
+      if (w.event === "signup" || w.event === "organization.created")
+        throw new ValidationError(`${w.event} cannot be a stop condition`);
     }
   }
 }
@@ -137,7 +188,12 @@ export function validateRetention(options: Pick<NudgeOptions, "retention" | "gra
     throw new ValidationError(`retention must be at least ${Math.ceil(min / DAY_MS)}d`);
 }
 
-function checkTrigger(t: Trigger): void {
+function checkTrigger(t: Trigger, s: SequenceDef): void {
   if (!NAME_RE.test(t.event)) throw new ValidationError(`invalid event name: ${t.event}`);
-  if (t.event === "signup" && t.kind === "last") throw new ValidationError("signup can only be used with on()");
+  if ((t.event === "signup" || t.event === "organization.created") && t.kind === "last")
+    throw new ValidationError(`${t.event} can only be used with on()`);
+  if (s.scope === "organization" && USER_EVENTS.has(t.event))
+    throw new ValidationError(`${s.id}: ${t.event} is a person event, an organization sequence cannot use it`);
+  if (s.scope !== "organization" && ORGANIZATION_EVENTS.has(t.event))
+    throw new ValidationError(`${s.id}: ${t.event} is an organization event: set scope "organization"`);
 }

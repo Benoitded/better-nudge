@@ -87,13 +87,13 @@ describe("activity recording", () => {
     expect((await post("login")).status).toBe(400);
     const badName = await post("Bad:Name");
     expect(badName.status).toBe(400);
-    expect(await badName.json()).toEqual({ error: expect.any(String) });
+    expect(await badName.json()).toEqual({ error: expect.any(String), code: "INVALID_INPUT" });
     const outside = await post("purchase");
     expect(outside.status).toBe(403);
-    expect(await outside.json()).toEqual({ error: "event not allowed from the client" });
+    expect(await outside.json()).toEqual({ error: "event not allowed from the client", code: "EVENT_NOT_ALLOWED" });
     const big = await post("search", { blob: "x".repeat(5000) });
     expect(big.status).toBe(400);
-    expect(await big.json()).toEqual({ error: "data too large (max 4 KB)" });
+    expect(await big.json()).toEqual({ error: "data too large (max 4 KB)", code: "DATA_TOO_LARGE" });
 
     // A database error is a 500 that does not leak the driver's message.
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});

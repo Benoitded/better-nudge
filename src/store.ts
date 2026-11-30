@@ -1,11 +1,14 @@
 import type { DBAdapter, Where } from "better-auth/types";
 import { NAME_RE, ValidationError } from "./define";
-import type { Category, Mode, NudgeUser, SendStatus } from "./types";
+import type { Category, Mode, NudgeMember, NudgeOrganization, NudgeUser, SendStatus } from "./types";
 
 export interface Activity {
   id: string;
   key: string;
-  userId: string;
+  /** Null on an organization's row. */
+  userId: string | null;
+  /** Set on an organization's row. */
+  organizationId?: string | null;
   event: string;
   firstAt: Date;
   lastAt: Date;
@@ -16,6 +19,8 @@ export interface SendRow {
   id: string;
   key: string;
   userId: string;
+  /** Set for an organization sequence. */
+  organizationId?: string | null;
   sequence: string;
   /** The step id. */
   step: string;
@@ -61,7 +66,13 @@ const LOCK = "$lock";
 export const stuckBefore = (now: Date, sendTimeoutMs: number) => new Date(now.getTime() - 2 * sendTimeoutMs - 60_000);
 
 const eq = (field: string, value: Where["value"]): Where => ({ field, value });
-const activityKey = (userId: string, event: string) => `${userId}:${event}`;
+/** Whose activity: a user id, or an organization. */
+export type Owner = string | { organizationId: string };
+// "org:" keeps an organization's key apart from a user's, even when both tables number their ids alike.
+const activityKey = (owner: Owner, event: string) =>
+  typeof owner === "string" ? `${owner}:${event}` : `org:${owner.organizationId}:${event}`;
+const ownerColumns = (owner: Owner) =>
+  typeof owner === "string" ? { userId: owner } : { organizationId: owner.organizationId };
 
 function toUser(row: Record<string, unknown> | null): NudgeUser | null {
   if (!row) return null;
@@ -94,14 +105,14 @@ async function createOr(create: () => Promise<unknown>, fallback: () => Promise<
  * @returns The store.
  */
 export function createStore(adapter: DBAdapter) {
-  const getActivity = (userId: string, event: string) =>
-    adapter.findOne<Activity>({ model: "nudgeActivity", where: [eq("key", activityKey(userId, event))] });
+  const getActivity = (owner: Owner, event: string) =>
+    adapter.findOne<Activity>({ model: "nudgeActivity", where: [eq("key", activityKey(owner, event))] });
 
   // incrementOne keeps count right when several tracks of the same event run at once.
-  const bumpActivity = async (userId: string, event: string, at: Date, data?: Record<string, unknown>) =>
+  const bumpActivity = async (owner: Owner, event: string, at: Date, data?: Record<string, unknown>) =>
     (await adapter.incrementOne({
       model: "nudgeActivity",
-      where: [eq("key", activityKey(userId, event))],
+      where: [eq("key", activityKey(owner, event))],
       increment: { count: 1 },
       set: { lastAt: at, lastData: data ?? null },
     })) !== null;
@@ -165,15 +176,15 @@ export function createStore(adapter: DBAdapter) {
     getActivity,
 
     /** Records one occurrence of an event: count + 1, lastAt and lastData moved, firstAt set on the first one. */
-    async upsertActivity(userId: string, event: string, at: Date, data?: Record<string, unknown>): Promise<void> {
-      if (await bumpActivity(userId, event, at, data)) return;
+    async upsertActivity(owner: Owner, event: string, at: Date, data?: Record<string, unknown>): Promise<void> {
+      if (await bumpActivity(owner, event, at, data)) return;
       await createOr(
         () =>
           adapter.create({
             model: "nudgeActivity",
             data: {
-              key: activityKey(userId, event),
-              userId,
+              key: activityKey(owner, event),
+              ...ownerColumns(owner),
               event,
               firstAt: at,
               lastAt: at,
@@ -181,7 +192,7 @@ export function createStore(adapter: DBAdapter) {
               lastData: data ?? null,
             },
           }),
-        () => bumpActivity(userId, event, at, data),
+        () => bumpActivity(owner, event, at, data),
       );
     },
 
@@ -254,6 +265,39 @@ export function createStore(adapter: DBAdapter) {
       return rows.map((r) => toUser(r) as NudgeUser);
     },
 
+    /** Deletes an organization's activity rows (the organization was deleted: nothing cascades to them). */
+    deleteOrganizationActivity(organizationId: string): Promise<number> {
+      return adapter.deleteMany({ model: "nudgeActivity", where: [eq("organizationId", organizationId)] });
+    },
+
+    /** One page of the organizations created in [from, to], by id ascending (keyset paging, like listUsersCreated). */
+    listOrganizationsCreated(from: Date, to: Date, after: string | null, limit: number) {
+      return adapter.findMany<NudgeOrganization>({
+        model: "organization",
+        where: [
+          { field: "createdAt", operator: "gte", value: from },
+          { field: "createdAt", operator: "lte", value: to },
+          ...(after === null ? [] : [{ field: "id", operator: "gt", value: after } as const]),
+        ],
+        sortBy: { field: "id", direction: "asc" },
+        limit,
+      });
+    },
+
+    /** The organizations with these ids, by id; unknown ids are left out. */
+    async getOrganizations(ids: string[]): Promise<Map<string, NudgeOrganization>> {
+      const rows = await findIn<NudgeOrganization>("organization", "id", ids, "id");
+      return new Map(rows.map((r) => [r.id, r]));
+    },
+
+    /** The members of these organizations, by organization; organizations with none are left out. */
+    async listMembers(organizationIds: string[]): Promise<Map<string, NudgeMember[]>> {
+      const rows = await findIn<NudgeMember>("member", "organizationId", organizationIds, "id");
+      const out = new Map<string, NudgeMember[]>();
+      for (const m of rows) out.set(m.organizationId, [...(out.get(m.organizationId) ?? []), m]);
+      return out;
+    },
+
     async getUser(id: string): Promise<NudgeUser | null> {
       return toUser(await adapter.findOne<Record<string, unknown>>({ model: "user", where: [eq("id", id)] }));
     },
@@ -311,11 +355,19 @@ export function createStore(adapter: DBAdapter) {
      * True when this step already went to this user (sent, or recorded in dry_run) after `since`, whatever the anchor.
      * Catches an anchor that candidates() derives from now, which changes the key on every run.
      */
-    async hasSendSince(sequence: string, step: string, userId: string, mode: Exclude<Mode, "off">, since: Date) {
+    async hasSendSince(
+      sequence: string,
+      step: string,
+      userId: string,
+      mode: Exclude<Mode, "off">,
+      since: Date,
+      organizationId?: string,
+    ) {
       const count = await adapter.count({
         model: "nudgeSend",
         where: [
           eq("userId", userId),
+          ...(organizationId === undefined ? [] : [eq("organizationId", organizationId)]),
           eq("sequence", sequence),
           eq("step", step),
           eq("mode", mode),

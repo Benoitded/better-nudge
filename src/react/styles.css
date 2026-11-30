@@ -1,47 +1,97 @@
-/* better-nudge admin. Override any variable on :root or on .nudge-admin; :where() keeps these defaults at zero specificity. */
+/* better-nudge admin and preferences. Override any variable on :root, .nudge-admin or .nudge-prefs; :where() keeps
+   these defaults at zero specificity. Colour carries meaning only: red for what needs a look, green for live. */
 :where(:root) {
-  --nudge-accent: #2f6bdf;
+  --nudge-accent: #18181b;
   --nudge-bg: #ffffff;
-  --nudge-fg: #1d1d20;
+  --nudge-fg: #18181b;
   --nudge-muted: #6b6b74;
-  --nudge-border: #e3e3e8;
+  --nudge-border: #e6e6ea;
   --nudge-radius: 8px;
   /* A CSS-wide keyword here leaves font-family unset, so the admin takes the host page's font. */
   --nudge-font: inherit;
+  --nudge-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --nudge-success: #1a7f37;
+  --nudge-danger: #c42b1c;
 }
 
 @media (prefers-color-scheme: dark) {
   :where(:root) {
-    --nudge-accent: #7aa2ff;
-    --nudge-bg: #161618;
+    --nudge-accent: #ececf0;
+    --nudge-bg: #141416;
     --nudge-fg: #ececf0;
     --nudge-muted: #9a9aa4;
-    --nudge-border: #2d2d33;
+    --nudge-border: #2a2a30;
+    --nudge-success: #4ac26b;
+    --nudge-danger: #ff7b6b;
   }
 }
 
-.nudge-admin {
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
+/* An app's own theme wins over the OS: `data-theme` or a `.dark` / `.light` class on an ancestor (next-themes,
+   Tailwind), and the component's `colorScheme` prop (data-nudge-scheme) over both, being the closest. */
+:where([data-theme="dark"], .dark, [data-nudge-scheme="dark"]) {
+  --nudge-accent: #ececf0;
+  --nudge-bg: #141416;
+  --nudge-fg: #ececf0;
+  --nudge-muted: #9a9aa4;
+  --nudge-border: #2a2a30;
+  --nudge-success: #4ac26b;
+  --nudge-danger: #ff7b6b;
+}
+
+:where([data-theme="light"], .light, [data-nudge-scheme="light"]) {
+  --nudge-accent: #18181b;
+  --nudge-bg: #ffffff;
+  --nudge-fg: #18181b;
+  --nudge-muted: #6b6b74;
+  --nudge-border: #e6e6ea;
+  --nudge-success: #1a7f37;
+  --nudge-danger: #c42b1c;
+}
+
+.nudge-admin,
+.nudge-prefs {
+  /* Derived here, not on :root, so they follow a --nudge-fg or --nudge-bg set on the component itself. */
+  --nudge-subtle: color-mix(in srgb, var(--nudge-fg) 4%, var(--nudge-bg));
+  --nudge-track: color-mix(in srgb, var(--nudge-fg) 7%, var(--nudge-bg));
   color: var(--nudge-fg);
-  background: var(--nudge-bg);
-  border: 1px solid var(--nudge-border);
-  border-radius: var(--nudge-radius);
   font-family: var(--nudge-font);
   font-size: 14px;
   line-height: 1.45;
 }
 
+.nudge-admin {
+  container-type: inline-size;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--nudge-bg);
+  border: 1px solid var(--nudge-border);
+  border-radius: var(--nudge-radius);
+}
+
 .nudge-admin *,
 .nudge-admin *::before,
-.nudge-admin *::after {
+.nudge-admin *::after,
+.nudge-prefs *,
+.nudge-prefs *::before,
+.nudge-prefs *::after {
   box-sizing: border-box;
 }
 
-.nudge-admin :focus-visible {
+.nudge-admin :focus-visible,
+.nudge-prefs :focus-visible {
   outline: 2px solid var(--nudge-accent);
   outline-offset: 2px;
+}
+
+.nudge-sr,
+.nudge-seq-counts dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* Tabs */
@@ -56,7 +106,7 @@
 .nudge-tab {
   min-height: 44px;
   margin-bottom: -1px;
-  padding: 0 10px;
+  padding: 0 8px;
   color: var(--nudge-muted);
   background: none;
   border: 0;
@@ -68,12 +118,12 @@
   transition: color 120ms ease;
 }
 
-.nudge-tab:hover {
+.nudge-tab:hover,
+.nudge-tab[aria-selected="true"] {
   color: var(--nudge-fg);
 }
 
 .nudge-tab[aria-selected="true"] {
-  color: var(--nudge-fg);
   border-bottom-color: var(--nudge-accent);
 }
 
@@ -83,10 +133,10 @@
 
 .nudge-panel {
   min-width: 0;
-  padding: 16px;
+  padding: 20px;
 }
 
-/* Messages */
+/* Text */
 .nudge-note {
   margin: 0;
   padding: 8px 0;
@@ -94,17 +144,52 @@
   text-wrap: pretty;
 }
 
-.nudge-muted {
+.nudge-muted,
+.nudge-zero {
   color: var(--nudge-muted);
 }
 
-/* Buttons and fields: 32px to the eye, 44px to the finger. */
-.nudge-btn,
-.nudge-step {
+.nudge-bad,
+.nudge-note--error {
+  color: var(--nudge-danger);
+}
+
+.nudge-good {
+  color: var(--nudge-success);
+}
+
+.nudge-id {
+  color: var(--nudge-muted);
+  font-family: var(--nudge-mono);
+  font-size: 12px;
+}
+
+.nudge-org {
+  display: block;
+  color: var(--nudge-muted);
+  font-size: 12px;
+}
+
+.nudge-subtitle {
+  margin: 28px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.nudge-footnote {
+  margin: 24px 0 0;
+  color: var(--nudge-muted);
+  font-size: 12px;
+  text-wrap: pretty;
+}
+
+/* Buttons and fields: 30px to the eye, 44px to the finger. */
+.nudge-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
+  justify-content: center;
+  height: 30px;
   padding: 0 12px;
   color: var(--nudge-fg);
   background: var(--nudge-bg);
@@ -117,34 +202,47 @@
   cursor: pointer;
   transition:
     background-color 120ms ease,
-    border-color 120ms ease;
+    border-color 120ms ease,
+    color 120ms ease,
+    transform 160ms ease-out;
 }
 
-.nudge-btn::after,
-.nudge-step::after {
+.nudge-btn::after {
   content: "";
   position: absolute;
-  inset: -6px -2px;
+  inset: -7px -2px;
 }
 
-.nudge-step {
-  min-height: 28px;
-  padding: 0 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.nudge-step::after {
-  inset: -8px -3px;
+.nudge-btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .nudge-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 
-.nudge-btn:hover:not(:disabled),
-.nudge-step:hover {
-  background: color-mix(in srgb, var(--nudge-fg) 5%, var(--nudge-bg));
+@media (hover: hover) {
+  .nudge-btn:hover:not(:disabled) {
+    background: var(--nudge-subtle);
+  }
+
+  .nudge-btn--primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--nudge-accent) 85%, var(--nudge-bg));
+  }
+
+  .nudge-btn--danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--nudge-danger) 6%, var(--nudge-bg));
+    border-color: color-mix(in srgb, var(--nudge-danger) 40%, var(--nudge-border));
+  }
+
+  .nudge-btn--danger-solid:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--nudge-danger) 88%, var(--nudge-fg));
+  }
+
+  .nudge-btn--quiet:hover:not(:disabled) {
+    color: var(--nudge-fg);
+  }
 }
 
 .nudge-btn--primary {
@@ -153,40 +251,62 @@
   border-color: var(--nudge-accent);
 }
 
-.nudge-btn--primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--nudge-accent) 88%, var(--nudge-fg));
+.nudge-btn--danger {
+  color: var(--nudge-danger);
+}
+
+.nudge-btn--danger-solid {
+  color: #ffffff;
+  background: var(--nudge-danger);
+  border-color: var(--nudge-danger);
+}
+
+.nudge-btn--quiet {
+  color: var(--nudge-muted);
+  background: transparent;
+  border-color: transparent;
 }
 
 .nudge-btn[aria-pressed="true"] {
-  color: var(--nudge-accent);
-  border-color: var(--nudge-accent);
+  color: var(--nudge-fg);
+  background: var(--nudge-track);
 }
 
-.nudge-select,
-.nudge-mode {
-  min-height: 32px;
-  padding: 0 30px 0 10px;
+.nudge-input,
+.nudge-select {
+  height: 30px;
   color: var(--nudge-fg);
   background-color: var(--nudge-bg);
+  border: 1px solid var(--nudge-border);
+  border-radius: calc(var(--nudge-radius) - 2px);
+  font: inherit;
+  font-size: 13px;
+}
+
+.nudge-input {
+  padding: 0 10px;
+}
+
+.nudge-input::placeholder {
+  color: var(--nudge-muted);
+}
+
+.nudge-select {
+  padding: 0 28px 0 10px;
   /* A chevron drawn in currentColor, so it follows the theme without an image. */
   background-image:
     linear-gradient(45deg, transparent 50%, currentColor 50%),
     linear-gradient(135deg, currentColor 50%, transparent 50%);
   background-position:
-    calc(100% - 15px) 50%,
-    calc(100% - 10px) 50%;
-  background-size: 5px 5px;
+    calc(100% - 14px) 52%,
+    calc(100% - 10px) 52%;
+  background-size: 4px 4px;
   background-repeat: no-repeat;
-  border: 1px solid var(--nudge-border);
-  border-radius: calc(var(--nudge-radius) - 2px);
-  font: inherit;
-  font-size: 13px;
   appearance: none;
   cursor: pointer;
 }
 
-.nudge-select option,
-.nudge-mode option {
+.nudge-select option {
   color: var(--nudge-fg);
   background: var(--nudge-bg);
 }
@@ -194,114 +314,28 @@
 .nudge-toolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.nudge-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  color: var(--nudge-muted);
-  font-size: 12px;
-}
-
-/* Sequences */
-.nudge-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.nudge-seq {
-  padding: 14px 0;
-  border-top: 1px solid var(--nudge-border);
-}
-
-.nudge-seq:first-child {
-  padding-top: 0;
-  border-top: 0;
-}
-
-.nudge-seq:last-child {
-  padding-bottom: 0;
-}
-
-.nudge-seq-head {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: 8px 20px;
+  margin-bottom: 20px;
 }
 
-.nudge-seq-id {
-  min-width: 0;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-/* The mode select reads as a status chip: a dot and a tint in the mode's colour. */
-.nudge-mode {
-  padding-left: 24px;
-  border-color: color-mix(in srgb, currentColor 30%, transparent);
-  border-radius: 999px;
-  background-color: color-mix(in srgb, currentColor 8%, var(--nudge-bg));
-  background-image:
-    radial-gradient(circle, currentColor 0 3px, transparent 3.5px),
-    linear-gradient(45deg, transparent 50%, currentColor 50%),
-    linear-gradient(135deg, currentColor 50%, transparent 50%);
-  background-position:
-    10px 50%,
-    calc(100% - 15px) 50%,
-    calc(100% - 10px) 50%;
-  background-size:
-    8px 8px,
-    5px 5px,
-    5px 5px;
-  font-weight: 500;
-}
-
-.nudge-counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 20px;
-  margin: 0 0 0 auto;
-}
-
-.nudge-counts dt {
+.nudge-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--nudge-muted);
-  font-size: 12px;
-}
-
-.nudge-counts dd {
-  margin: 0;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.nudge-steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.nudge-step[aria-expanded="true"] {
-  color: var(--nudge-accent);
-  background: color-mix(in srgb, var(--nudge-accent) 8%, var(--nudge-bg));
-  border-color: var(--nudge-accent);
+  font-size: 13px;
 }
 
 .nudge-confirm {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  margin-top: 10px;
-  padding: 8px 8px 8px 12px;
-  background: color-mix(in srgb, #b25e00 7%, var(--nudge-bg));
-  border: 1px solid color-mix(in srgb, #b25e00 30%, var(--nudge-border));
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 8px 8px 14px;
+  background: var(--nudge-subtle);
+  border: 1px solid var(--nudge-border);
   border-radius: var(--nudge-radius);
 }
 
@@ -311,16 +345,244 @@
   text-wrap: pretty;
 }
 
+.nudge-confirm--danger {
+  background: color-mix(in srgb, var(--nudge-danger) 5%, var(--nudge-bg));
+  border-color: color-mix(in srgb, var(--nudge-danger) 30%, var(--nudge-border));
+}
+
+/* Sequences: one grid per row, the same columns in every row, so the counts line up under one header. */
+.nudge-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nudge-seq {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 22rem);
+  align-items: start;
+  gap: 10px 24px;
+  padding: 16px 0;
+  border-top: 1px solid var(--nudge-border);
+}
+
+.nudge-list > .nudge-seq:last-child {
+  padding-bottom: 0;
+}
+
+.nudge-seq--head {
+  padding: 0 0 8px;
+  border-top: 0;
+  color: var(--nudge-muted);
+  font-size: 12px;
+}
+
+.nudge-seq--head .nudge-seq-counts > span {
+  text-align: right;
+}
+
+.nudge-seq-title {
+  min-width: 0;
+}
+
+.nudge-seq-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.nudge-seq-title .nudge-id {
+  margin-left: 8px;
+}
+
+.nudge-seq-desc {
+  margin: 2px 0 0;
+  color: var(--nudge-muted);
+  text-wrap: pretty;
+}
+
+.nudge-seq-counts {
+  grid-column: 3;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.nudge-seq-counts > div {
+  text-align: right;
+}
+
+.nudge-seq-counts dd {
+  margin: 0;
+}
+
+.nudge-seq-wide {
+  grid-column: 1 / -1;
+}
+
+/* Mode: a segmented control of three toggle buttons. */
+.nudge-seg {
+  grid-column: 2;
+  display: inline-flex;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  background: var(--nudge-track);
+  border-radius: calc(var(--nudge-radius) - 1px);
+}
+
+.nudge-seg-item {
+  display: inline-flex;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.nudge-seg-item:focus-visible {
+  outline: none;
+}
+
+.nudge-seg-item span {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  color: var(--nudge-muted);
+  border-radius: calc(var(--nudge-radius) - 3px);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.nudge-seg-item:hover span {
+  color: var(--nudge-fg);
+}
+
+.nudge-seg-item[aria-pressed="true"] span {
+  color: var(--nudge-fg);
+  background: var(--nudge-bg);
+  box-shadow:
+    0 0 0 1px var(--nudge-border),
+    0 1px 2px rgb(0 0 0 / 0.06);
+}
+
+.nudge-seg-item--live[aria-pressed="true"] span {
+  color: var(--nudge-success);
+}
+
+.nudge-seg-item:focus-visible span {
+  outline: 2px solid var(--nudge-accent);
+  outline-offset: 1px;
+}
+
+/* Steps: a timeline, one node per step on a hairline. */
+.nudge-steps {
+  grid-column: 1 / 3;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nudge-steps > li {
+  position: relative;
+  padding-left: 14px;
+}
+
+.nudge-steps > li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: var(--nudge-border);
+}
+
+.nudge-steps > li:first-child::before {
+  top: 50%;
+}
+
+.nudge-steps > li:last-child::before {
+  bottom: 50%;
+}
+
+.nudge-steps > li::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 3.5px);
+  left: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--nudge-bg);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--nudge-muted);
+}
+
+.nudge-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 22rem;
+  min-height: 32px;
+  padding: 4px 8px;
+  color: var(--nudge-fg);
+  background: none;
+  border: 0;
+  border-radius: calc(var(--nudge-radius) - 2px);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.nudge-step:hover,
+.nudge-step[aria-expanded="true"] {
+  background: var(--nudge-subtle);
+}
+
+.nudge-step-when {
+  min-width: 3.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nudge-chevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  color: var(--nudge-muted);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 160ms ease-out;
+}
+
+.nudge-step[aria-expanded="true"] .nudge-chevron {
+  transform: rotate(180deg);
+}
+
 /* Preview */
 .nudge-preview {
-  margin-top: 12px;
   overflow: hidden;
   border: 1px solid var(--nudge-border);
   border-radius: var(--nudge-radius);
 }
 
 .nudge-preview > .nudge-note {
-  padding: 12px;
+  padding: 12px 14px;
 }
 
 .nudge-preview-bar {
@@ -328,7 +590,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  padding: 8px 12px;
+  padding: 8px 8px 8px 14px;
 }
 
 .nudge-preview-bar:first-child {
@@ -348,70 +610,100 @@
   overflow-wrap: anywhere;
 }
 
-/* Emails are written for a white page, whatever the admin's theme. */
-.nudge-frame {
+.nudge-preview-body {
+  padding: 16px;
+  background: var(--nudge-subtle);
+}
+
+/* Emails are written for a white page, whatever the admin's theme: a sheet in a neutral well. */
+.nudge-frame,
+.nudge-text {
   display: block;
   width: 100%;
-  height: 480px;
+  border-radius: calc(var(--nudge-radius) - 2px);
+  box-shadow: 0 0 0 1px var(--nudge-border);
+}
+
+.nudge-frame {
+  height: 420px;
   background: #ffffff;
   border: 0;
 }
 
+.nudge-frame[hidden] {
+  display: none;
+}
+
 .nudge-text {
-  max-height: 480px;
+  max-height: 420px;
   margin: 0;
-  padding: 12px;
+  padding: 14px;
   overflow: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--nudge-bg);
+  font-family: var(--nudge-mono);
   font-size: 13px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* Tables scroll inside their frame, never the page. */
+/* Tables: hairlines only, edge to edge with the panel, scrolling inside it, never the page. */
 .nudge-scroll {
   max-width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--nudge-border);
-  border-radius: var(--nudge-radius);
 }
 
 .nudge-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
-.nudge-table th {
-  padding: 8px 12px;
-  color: var(--nudge-muted);
-  background: color-mix(in srgb, var(--nudge-fg) 3%, var(--nudge-bg));
-  border-bottom: 1px solid var(--nudge-border);
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-  white-space: nowrap;
-}
-
+.nudge-table th,
 .nudge-table td {
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--nudge-border);
+  text-align: left;
   vertical-align: middle;
 }
 
-.nudge-table tbody tr:last-child td {
+.nudge-table thead th {
+  padding-top: 0;
+  color: var(--nudge-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.nudge-table tbody th {
+  font-weight: 500;
+}
+
+.nudge-table :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.nudge-table :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.nudge-table tbody tr:last-child > * {
   border-bottom: 0;
 }
 
-.nudge-table .nudge-num {
+.nudge-table .nudge-num,
+.nudge-table .nudge-end {
   text-align: right;
-  font-variant-numeric: tabular-nums;
+}
+
+.nudge-table .nudge-btn--quiet {
+  margin: -6px -8px -6px 0;
+  padding: 0 8px;
 }
 
 .nudge-nowrap,
 .nudge-table time {
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
 }
 
 .nudge-trunc {
@@ -430,6 +722,7 @@
   justify-content: flex-end;
   gap: 8px;
   margin-top: 12px;
+  font-size: 13px;
 }
 
 .nudge-pager > span {
@@ -437,123 +730,242 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Status chips */
-.nudge-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 22px;
-  padding: 0 8px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
+/* People */
+.nudge-search {
+  display: flex;
+  gap: 8px;
+  max-width: 30rem;
 }
 
-.nudge-chip::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  background: currentColor;
-  border-radius: 50%;
+.nudge-search-field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
 }
 
-/* Status colours: live and sent green, dry run amber, failed red, off and unknown gray. */
-.nudge-chip--live,
-.nudge-mode--live,
-.nudge-ok {
-  color: #1a7f37;
+.nudge-search-field svg {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--nudge-muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  pointer-events: none;
 }
 
-.nudge-chip--dry_run,
-.nudge-mode--dry_run {
-  color: #9a5700;
+.nudge-search-field .nudge-input {
+  width: 100%;
+  padding-left: 31px;
 }
 
-.nudge-chip--failed,
-.nudge-note--error,
-.nudge-count--bad dd {
-  color: #c42b1c;
+.nudge-person {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+  margin-top: 24px;
 }
 
-.nudge-chip--off,
-.nudge-mode--off {
-  color: var(--nudge-muted);
+.nudge-person-who {
+  min-width: 0;
 }
 
-@media (prefers-color-scheme: dark) {
-  .nudge-chip--live,
-  .nudge-mode--live,
-  .nudge-ok {
-    color: #56d37a;
-  }
-
-  .nudge-chip--dry_run,
-  .nudge-mode--dry_run {
-    color: #f0b44c;
-  }
-
-  .nudge-chip--failed,
-  .nudge-note--error,
-  .nudge-count--bad dd {
-    color: #ff7d6e;
-  }
-}
-
-@media (max-width: 400px) {
-  .nudge-panel {
-    padding: 12px;
-  }
-
-  .nudge-counts {
-    margin-left: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .nudge-admin * {
-    transition: none;
-  }
-}
-
-/* People and preferences */
-.nudge-input {
-  min-height: 32px;
-  padding: 0 10px;
-  color: var(--nudge-fg);
-  background: var(--nudge-bg);
-  border: 1px solid var(--nudge-border);
-  border-radius: calc(var(--nudge-radius) - 2px);
-  font: inherit;
-  font-size: 13px;
-}
-
-.nudge-subtitle {
-  margin: 20px 0 8px;
-  font-size: 13px;
+.nudge-person h3 {
+  margin: 0;
+  font-size: 16px;
   font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.nudge-person p {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.nudge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Preferences: one row per list, a switch that saves at once. */
+.nudge-prefs-list > li + li {
+  border-top: 1px solid var(--nudge-border);
+}
+
+.nudge-prefs-list > li:first-child .nudge-pref-text {
+  font-weight: 500;
 }
 
 .nudge-pref-label {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  /* 44px to the finger. */
-  min-height: 44px;
-  padding: 10px 0;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
   cursor: pointer;
 }
 
-.nudge-pref-label input {
-  margin-top: 3px;
-}
-
-.nudge-pref-label small {
+.nudge-pref-text small {
   display: block;
-  font-size: 12px;
+  margin-top: 2px;
+  color: var(--nudge-muted);
+  font-size: 13px;
+  font-weight: 400;
+  text-wrap: pretty;
 }
 
-.nudge-pref-label input:disabled + span {
-  opacity: 0.7;
+.nudge-switch {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  margin: 1px 0 0;
+  background: color-mix(in srgb, var(--nudge-fg) 18%, var(--nudge-bg));
+  border-radius: 999px;
+  appearance: none;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.nudge-switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  background: var(--nudge-bg);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.nudge-switch:checked {
+  background: var(--nudge-accent);
+}
+
+.nudge-switch:checked::before {
+  transform: translateX(14px);
+}
+
+.nudge-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Narrow: the columns stack, and each count shows its own label. */
+@container (max-width: 640px) {
+  .nudge-panel {
+    padding: 16px;
+  }
+
+  .nudge-seq {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nudge-seq--head {
+    display: none;
+  }
+
+  .nudge-list > .nudge-seq:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .nudge-seg,
+  .nudge-seq-counts,
+  .nudge-steps {
+    grid-column: 1;
+  }
+
+  .nudge-seg {
+    justify-self: start;
+  }
+
+  .nudge-seq-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+  }
+
+  .nudge-seq-counts > div {
+    display: flex;
+    gap: 6px;
+  }
+
+  .nudge-seq-counts dt {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    color: var(--nudge-muted);
+  }
+
+  /* The lists of people and emails: one stacked row per entry, each cell after its column's name (data-label). */
+  .nudge-table--stack thead {
+    display: none;
+  }
+
+  .nudge-table--stack,
+  .nudge-table--stack tbody,
+  .nudge-table--stack tr {
+    display: block;
+  }
+
+  .nudge-table--stack tr {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--nudge-border);
+  }
+
+  .nudge-table--stack tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  /* The label sits in the cell's left padding, so a cell with several children (an email and its organization)
+     still flows as one block on the right. */
+  .nudge-table.nudge-table--stack td {
+    display: block;
+    position: relative;
+    min-height: 1.45em;
+    padding: 2px 0 2px max(6rem, 32%);
+    border: 0;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .nudge-table.nudge-table--stack td::before {
+    content: attr(data-label);
+    position: absolute;
+    top: 3px;
+    left: 0;
+    width: calc(max(6rem, 32%) - 12px);
+    overflow: hidden;
+    color: var(--nudge-muted);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .nudge-table.nudge-table--stack td:empty {
+    display: none;
+  }
+
+  .nudge-table--stack .nudge-btn--quiet {
+    margin: 4px 0 0 -8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nudge-admin *,
+  .nudge-prefs * {
+    transition: none;
+  }
 }

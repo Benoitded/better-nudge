@@ -30,7 +30,7 @@ async function makeUser(): Promise<string> {
   n++;
   const user = await h.adapter.create<{ id: string }>({
     model: "user",
-    data: { name: `u${n}`, email: `u${n}@example.com`, emailVerified: false, createdAt: ANCHOR, updatedAt: ANCHOR },
+    data: { name: `u${n}`, email: `u${n}@example.com`, emailVerified: true, createdAt: ANCHOR, updatedAt: ANCHOR },
   });
   return user.id;
 }
@@ -745,7 +745,7 @@ describe("runNudges", () => {
     expect(send.mock.calls[0][0].to).toBe(await emailOf(good));
     expect(error).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith(
-      `[better-nudge] sequence run-elig-throws: a stop condition, stillEligible, canReceive or timeZone threw for user ${bad}: boom`,
+      `[better-nudge] sequence run-elig-throws: a stop condition, stillEligible, canReceive, timeZone or recipients threw for user ${bad}: boom`,
     );
   });
 

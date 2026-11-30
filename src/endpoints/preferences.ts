@@ -1,8 +1,7 @@
 import { createAuthEndpoint, getSessionFromCtx } from "better-auth/api";
 import { createStore, type Store } from "../store";
 import type { Mode, NudgeOptions, NudgeUser, Preferences, UserRecord } from "../types";
-import { verifyUnsubscribe } from "../unsubscribe";
-import { refuse, text } from "./shared";
+import { refuse, text, verifyLink } from "./shared";
 
 /**
  * Everything kept about one user: the person, their activity, their sends (newest first) and their unsubscribes.
@@ -71,18 +70,18 @@ export function preferencesEndpoints(options: NudgeOptions) {
   ): Promise<{ userId: string; signedIn: boolean }> {
     const t = (ctx.query as { t?: unknown } | undefined)?.t;
     if (t !== undefined) {
-      const token = await verifyUnsubscribe(options.secret, String(t));
-      if (!token) throw refuse("UNAUTHORIZED", "invalid link");
+      const token = await verifyLink(options, ctx, String(t));
+      if (!token) throw refuse("INVALID_LINK");
       return { userId: token.userId, signedIn: false };
     }
     const session = await getSessionFromCtx(ctx);
-    if (!session) throw refuse("UNAUTHORIZED", "unauthorized");
+    if (!session) throw refuse("UNAUTHORIZED");
     return { userId: session.user.id, signedIn: true };
   }
 
   const userOf = async (store: Store, id: string) => {
     const user = await store.getUser(id);
-    if (!user) throw refuse("NOT_FOUND", "user not found");
+    if (!user) throw refuse("USER_NOT_FOUND");
     return user;
   };
 
@@ -110,14 +109,14 @@ export function preferencesEndpoints(options: NudgeOptions) {
         const user = await userOf(store, who.userId);
         // A bounce or a complaint is not the person's to undo: nothing changes, in either direction, whatever the body.
         if ((await store.listUnsubscribes(user.id)).some((r) => r.scope === "suppressed"))
-          throw refuse("FORBIDDEN", "this address is suppressed");
+          throw refuse("ADDRESS_SUPPRESSED");
         const body = (ctx.body ?? {}) as Record<string, unknown>;
-        if (typeof body.subscribed !== "boolean") throw refuse("BAD_REQUEST", "subscribed must be a boolean");
+        if (typeof body.subscribed !== "boolean") throw refuse("INVALID_INPUT", "subscribed must be a boolean");
         const scope = body.scope;
         if (scope !== "all" && !listed(await store.getModes()).some((s) => s.id === scope))
-          throw refuse("BAD_REQUEST", "unknown scope");
+          throw refuse("UNKNOWN_SCOPE");
         // Tokens never expire and travel with forwarded emails: they may opt out, never back in (consent).
-        if (body.subscribed && !who.signedIn) throw refuse("FORBIDDEN", "sign in to resubscribe");
+        if (body.subscribed && !who.signedIn) throw refuse("SIGN_IN_TO_RESUBSCRIBE");
         if (body.subscribed) await store.resubscribe(user.id, scope as string);
         else await store.unsubscribe(user.id, scope as string, "user");
         return preferencesOf(store, user.id, who.signedIn);

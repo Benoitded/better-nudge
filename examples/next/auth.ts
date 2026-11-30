@@ -7,7 +7,6 @@ export const auth = betterAuth({
   // database, emailAndPassword, ...
   plugins: [
     nudge({
-      secret: process.env.NUDGE_SECRET!, // 32 characters at least, signs the email links
       cronSecret: process.env.CRON_SECRET!, // 16 characters at least, opens /api/auth/nudge/run
       from: "Acme <hello@acme.com>",
       send: resend({ apiKey: process.env.RESEND_API_KEY! }),
@@ -34,8 +33,6 @@ export const auth = betterAuth({
             }),
           ],
           stopWhen: on("first_search"),
-          // Without this, sequences reach unverified addresses too.
-          stillEligible: ({ user }) => user.emailVerified === true,
         }),
         sequence("search_paused", {
           label: "We miss you",

@@ -38,7 +38,7 @@ async function makeUser(createdAt: Date, extra: Record<string, unknown> = {}): P
     data: {
       name: `u${n}`,
       email: `u${n}@example.com`,
-      emailVerified: false,
+      emailVerified: true,
       createdAt,
       updatedAt: createdAt,
       ...extra,
@@ -107,6 +107,8 @@ describe("evaluate and planNudges", () => {
         step: "5d",
         userId: id,
         email: e.user?.email,
+        organizationId: null,
+        organizationName: null,
         anchor: createdAt.toISOString(),
         dueAt: NOW.toISOString(),
         skip: null,
@@ -159,6 +161,13 @@ describe("evaluate and planNudges", () => {
       { sequence: "welcome", step: "5d", skip: "budget" },
       { sequence: "paused", step: "10d", skip: "budget" },
     ]);
+  });
+
+  it('an unverified address skips marketing "unverified", not transactional, unless sendToUnverified', async () => {
+    const id = await makeUser(ago(5 * DAY), { emailVerified: false });
+    expect(await skipsBy({}, NOW, welcome, id)).toEqual({ [id]: "unverified" });
+    expect(await skipsBy({}, NOW, receipt, id)).toEqual({ [id]: null });
+    expect(await skipsBy({ sendToUnverified: true }, NOW, welcome, id)).toEqual({ [id]: null });
   });
 
   it('stillEligible false → "not_eligible"; banned user → "no_recipient"', async () => {

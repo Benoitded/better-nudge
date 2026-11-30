@@ -1,17 +1,55 @@
+import { createAuthMiddleware } from "better-auth/api";
 import { mergeSchema } from "better-auth/db";
 import type { BetterAuthPlugin } from "better-auth/types";
 import { track } from "./activity";
-import { NAME_RE, ValidationError, validateRetention, validateSendWindow, validateSequences } from "./define";
+import {
+  NAME_RE,
+  ORGANIZATION_EVENTS,
+  USER_EVENTS,
+  ValidationError,
+  validateRetention,
+  validateSendWindow,
+  validateSequences,
+} from "./define";
 import { adminEndpoints } from "./endpoints/admin";
 import { preferencesEndpoints } from "./endpoints/preferences";
 import { runEndpoints } from "./endpoints/run";
+import { configProblem } from "./endpoints/shared";
 import { trackEndpoints } from "./endpoints/track";
 import { unsubscribeEndpoints } from "./endpoints/unsubscribe";
+import { NUDGE_ERROR_CODES } from "./errors";
 import { nudgeSchema } from "./schema";
 import { createStore } from "./store";
 import type { NudgeOptions } from "./types";
 
-const RESERVED_EVENTS = new Set(["signup", "login", "email_verified"]);
+const RESERVED_EVENTS = new Set([...USER_EVENTS, ...ORGANIZATION_EVENTS]);
+/**
+ * The organization plugin's routes the plugin records, by path (or operation id for the server-only addMember), and
+ * the event each records for the organization. "delete" removes the organization's activity rows instead.
+ */
+const ORGANIZATION_ROUTES: Record<string, string> = {
+  "/organization/invite-member": "member.invited",
+  "/organization/accept-invitation": "member.added",
+  addOrganizationMember: "member.added",
+  "/organization/remove-member": "member.removed",
+  "/organization/leave": "member.removed",
+  "/organization/delete": "delete",
+};
+const routeOf = (ctx: { path?: string; operationId?: unknown }) =>
+  ORGANIZATION_ROUTES[ctx.path ?? (typeof ctx.operationId === "string" ? ctx.operationId : "")];
+const MINUTE = 60;
+/**
+ * The default rate limits of the public routes, per IP (Better Auth applies them in production, or with
+ * `rateLimit.enabled`). Override one with Better Auth's `rateLimit.customRules`, which wins over a plugin's rules:
+ * `customRules: { "/nudge/track": { window: 60, max: 120 } }`.
+ * `/nudge/unsubscribe*` has none on purpose: one-click POSTs (RFC 8058) come from a mail provider's shared IPs (or,
+ * without a client IP, share one bucket for the whole app), a 429 there loses an unsubscribe the mail client already
+ * showed as done, and the token is an HMAC, so throttling protects nothing.
+ */
+const NUDGE_RATE_LIMITS = [
+  { pathMatcher: (path: string) => path === "/nudge/track", window: MINUTE, max: 60 },
+  { pathMatcher: (path: string) => path.startsWith("/nudge/preferences"), window: MINUTE, max: 30 },
+];
 const logFailure = (what: string, err: unknown) => console.error(`[better-nudge] could not record ${what}`, err);
 
 /**
@@ -20,11 +58,13 @@ const logFailure = (what: string, err: unknown) => console.error(`[better-nudge]
  * @returns The plugin, with its options kept for the engine and endpoints.
  */
 export function nudge(options: NudgeOptions) {
-  if (typeof options.secret !== "string" || options.secret.length < 32) {
-    throw new Error("nudge secret must be at least 32 characters");
+  if (options.secret !== undefined && (typeof options.secret !== "string" || options.secret.length < 32)) {
+    throw new ValidationError(
+      "nudge secret must be at least 32 characters (or leave it out to derive it from Better Auth's secret)",
+    );
   }
   if (options.cronSecret !== undefined && (typeof options.cronSecret !== "string" || options.cronSecret.length < 16)) {
-    throw new Error("nudge cronSecret must be at least 16 characters");
+    throw new ValidationError("nudge cronSecret must be at least 16 characters");
   }
   for (const e of options.clientEvents ?? []) {
     if (!NAME_RE.test(e)) throw new ValidationError(`invalid event name: ${e}`);
@@ -38,6 +78,33 @@ export function nudge(options: NudgeOptions) {
     // mergeSchema writes into the object it gets: clone, so two instances never share renamed tables.
     schema: mergeSchema(structuredClone(nudgeSchema), options.schema),
     options,
+    $ERROR_CODES: NUDGE_ERROR_CODES,
+    rateLimit: NUDGE_RATE_LIMITS,
+    hooks: {
+      after: [
+        {
+          // Never matches without Better Auth's organization plugin: its routes are the only ones listed.
+          matcher: (ctx) => routeOf(ctx) !== undefined,
+          handler: createAuthMiddleware(async (ctx) => {
+            // The handler's context has no operation id: a matched route without a listed path is addMember.
+            const event = ORGANIZATION_ROUTES[ctx.path] ?? ORGANIZATION_ROUTES.addOrganizationMember;
+            // Every route returns its member, invitation or organization, or `{ member }`; an error is an APIError.
+            const out = ctx.context.returned as { organizationId?: unknown; id?: unknown; member?: unknown } | null;
+            if (!out || typeof out !== "object" || out instanceof Error) return;
+            const row = (out.member ?? out) as { organizationId?: unknown; id?: unknown };
+            const organizationId = event === "delete" ? row.id : row.organizationId;
+            if (typeof organizationId !== "string") return;
+            try {
+              const store = createStore(ctx.context.adapter);
+              if (event === "delete") await store.deleteOrganizationActivity(organizationId);
+              else await track(store, { organizationId }, event);
+            } catch (err) {
+              logFailure(event, err);
+            }
+          }),
+        },
+      ],
+    },
     endpoints: {
       ...trackEndpoints(options),
       ...unsubscribeEndpoints(options),
@@ -46,6 +113,13 @@ export function nudge(options: NudgeOptions) {
       ...preferencesEndpoints(options),
     },
     init(ctx) {
+      // Never throw here: it would fail every Better Auth request, sign-in included. The plugin turns its own
+      // features off instead, and the routes that need them answer NUDGE_DISABLED with the same sentence.
+      const problem = configProblem(options, ctx);
+      if (problem)
+        console.error(
+          `[better-nudge] disabled: ${problem}. Sign-in is unaffected; runs, previews and email links answer NUDGE_DISABLED until it is fixed.`,
+        );
       // Better Auth runs `after` hooks once the surrounding transaction has committed, and the store
       // relies on a failed insert being re-read, which a Postgres transaction cannot do: so use the root adapter.
       const store = createStore(ctx.adapter);

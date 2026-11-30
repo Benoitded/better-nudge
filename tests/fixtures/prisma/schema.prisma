@@ -1,0 +1,195 @@
+generator client {
+  provider = "prisma-client"
+  // Added to the CLI output: Prisma 7 needs an output; the tests generate the client there (gitignored).
+  output   = "../../../node_modules/.cache/nudge-prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model User {
+  id                String             @id
+  name              String
+  email             String
+  emailVerified     Boolean            @default(false)
+  image             String?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  role              String?
+  banned            Boolean?
+  sessions          Session[]
+  accounts          Account[]
+  nudgeactivitys    NudgeActivity[]
+  nudgesends        NudgeSend[]
+  nudgeunsubscribes NudgeUnsubscribe[]
+  members           Member[]
+  invitations       Invitation[]
+
+  @@unique([email])
+  @@map("user")
+}
+
+model Session {
+  id                   String   @id
+  expiresAt            DateTime
+  token                String
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  ipAddress            String?
+  userAgent            String?
+  userId               String
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeOrganizationId String?
+
+  @@unique([token])
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model NudgeActivity {
+  id             String   @id
+  key            String
+  userId         String?
+  user           User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String?
+  event          String
+  firstAt        DateTime
+  lastAt         DateTime
+  count          Int
+  lastData       String?
+
+  @@unique([key], map: "nudgeActivity_key_uidx")
+  @@index([event, lastAt], map: "nudgeActivity_event_lastAt_idx")
+  @@index([event, firstAt], map: "nudgeActivity_event_firstAt_idx")
+  @@index([organizationId], map: "nudgeActivity_organizationId_idx")
+  @@map("nudgeActivity")
+}
+
+model NudgeSend {
+  id             String    @id
+  key            String
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String?
+  sequence       String
+  step           String
+  anchor         DateTime
+  mode           String
+  category       String
+  status         String
+  retryable      Boolean
+  to             String
+  subject        String
+  providerId     String?
+  error          String?
+  attempts       Int
+  createdAt      DateTime
+  sentAt         DateTime?
+
+  @@unique([key], map: "nudgeSend_key_uidx")
+  @@index([userId, sentAt], map: "nudgeSend_userId_sentAt_idx")
+  @@index([createdAt], map: "nudgeSend_createdAt_idx")
+  @@map("nudgeSend")
+}
+
+model NudgeSetting {
+  id        String   @id
+  sequence  String
+  mode      String
+  updatedAt DateTime
+  updatedBy String
+
+  @@unique([sequence], map: "nudgeSetting_sequence_uidx")
+  @@map("nudgeSetting")
+}
+
+model NudgeUnsubscribe {
+  id        String   @id
+  key       String
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scope     String
+  reason    String?
+  createdAt DateTime
+
+  @@unique([key], map: "nudgeUnsubscribe_key_uidx")
+  @@map("nudgeUnsubscribe")
+}
+
+model Organization {
+  id          String       @id
+  name        String
+  slug        String
+  logo        String?
+  createdAt   DateTime
+  metadata    String?
+  members     Member[]
+  invitations Invitation[]
+
+  @@unique([slug])
+  @@map("organization")
+}
+
+model Member {
+  id             String       @id
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           String       @default("member")
+  createdAt      DateTime
+
+  @@index([organizationId])
+  @@index([userId])
+  @@map("member")
+}
+
+model Invitation {
+  id             String       @id
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  email          String
+  role           String?
+  status         String       @default("pending")
+  expiresAt      DateTime
+  createdAt      DateTime     @default(now())
+  inviterId      String
+  user           User         @relation(fields: [inviterId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([email])
+  @@map("invitation")
+}

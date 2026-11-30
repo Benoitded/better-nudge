@@ -37,19 +37,23 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.mts",
-      "import": "./dist/index.mjs"
+      "import": "./dist/index.mjs",
+      "default": "./dist/index.mjs"
     },
     "./client": {
       "types": "./dist/client.d.mts",
-      "import": "./dist/client.mjs"
+      "import": "./dist/client.mjs",
+      "default": "./dist/client.mjs"
     },
     "./react": {
       "types": "./dist/react/index.d.mts",
-      "import": "./dist/react/index.mjs"
+      "import": "./dist/react/index.mjs",
+      "default": "./dist/react/index.mjs"
     },
     "./providers": {
       "types": "./dist/providers/index.d.mts",
-      "import": "./dist/providers/index.mjs"
+      "import": "./dist/providers/index.mjs",
+      "default": "./dist/providers/index.mjs"
     },
     "./react/styles.css": "./dist/react/styles.css",
     "./package.json": "./package.json"
@@ -59,8 +63,9 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.examples.json && tsdown && tsc --noEmit -p tsconfig.exact.json",
     "lint": "biome check .",
-    "check:exports": "publint && attw --pack . --profile esm-only --exclude-entrypoints ./react/styles.css",
-    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+    "check:exports": "publint && attw --pack . --profile esm-only --exclude-entrypoints ./react/styles.css && node tests/smoke/require.cjs",
+    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "screenshots": "node scripts/screenshots.ts"
   },
   "peerDependencies": {
     "better-auth": ">=1.7.0 <2",
@@ -75,15 +80,20 @@
     "@arethetypeswrong/cli": "^0.18.5",
     "@biomejs/biome": "^2.6.9",
     "@electric-sql/pglite": "^0.5.17",
+    "@prisma/adapter-libsql": "7.10.1",
+    "@prisma/client": "7.10.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "better-auth": "1.7.7",
+    "drizzle-orm": "0.45.4",
     "happy-dom": "^21.0.4",
     "kysely": "0.29.9",
     "kysely-pglite-dialect": "1.4.0",
+    "playwright-core": "1.63.0",
+    "prisma": "7.10.1",
     "publint": "^0.3.25",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

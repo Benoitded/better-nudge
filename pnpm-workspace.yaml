@@ -1,0 +1,4 @@
+# Prisma's install scripts download native engines; the tests need none (the Prisma client runs without Rust engines).
+allowBuilds:
+  "@prisma/engines": false
+  prisma: false

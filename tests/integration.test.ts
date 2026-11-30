@@ -48,7 +48,15 @@ describe("welcome sequence end to end", () => {
       body: { email: "ada@example.com", password: "password-1234", name: "Ada" },
     });
 
+    // Unverified addresses get no marketing email by default.
     await setCreatedAt(user.id, 5);
+    await run();
+    expect(send).not.toHaveBeenCalled();
+    await ctx.adapter.update({
+      model: "user",
+      where: [{ field: "id", value: user.id }],
+      update: { emailVerified: true },
+    });
     await run();
     expect(send).toHaveBeenCalledTimes(1);
     const email = send.mock.calls[0][0];

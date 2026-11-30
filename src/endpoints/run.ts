@@ -28,16 +28,16 @@ function safeEqual(a: string, b: string): boolean {
 export function runEndpoints(options: NudgeOptions) {
   return {
     nudgeCron: createAuthEndpoint("/nudge/run", { method: ["GET", "POST"] }, async (ctx) => {
-      if (!options.cronSecret) throw refuse("UNAUTHORIZED", "cron route disabled: set cronSecret");
+      if (!options.cronSecret) throw refuse("CRON_DISABLED");
       const header = ctx.headers?.get("authorization") ?? "";
       const [scheme, token] = header.split(/ (.*)/s);
       if (scheme?.toLowerCase() !== "bearer" || !token || !safeEqual(token, options.cronSecret)) {
-        throw refuse("UNAUTHORIZED", "unauthorized");
+        throw refuse("UNAUTHORIZED");
       }
-      return runNudges(createStore(ctx.context.adapter), resolveRequest(options, ctx));
+      return runNudges(createStore(ctx.context.adapter), await resolveRequest(options, ctx));
     }),
     nudgeRun: createAuthEndpoint.serverOnly({ method: "POST" }, async (ctx) =>
-      runNudges(createStore(ctx.context.adapter), resolveRequest(options, ctx)),
+      runNudges(createStore(ctx.context.adapter), await resolveRequest(options, ctx)),
     ),
   };
 }

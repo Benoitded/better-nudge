@@ -20,7 +20,6 @@ export const auth = betterAuth({
   // database, emailAndPassword, ...
   plugins: [
     nudge({
-      secret: process.env.NUDGE_SECRET!, // 32 characters at least
       cronSecret: process.env.CRON_SECRET!, // 16 characters at least
       from: "Acme <hello@acme.com>",
       send: resend({ apiKey: process.env.RESEND_API_KEY! }),
@@ -34,8 +33,6 @@ export const auth = betterAuth({
             step("10d", { id: "first-alert", template: createAlert }),
           ],
           stopWhen: on("first_search"),
-          // Sequences reach unverified addresses unless you say otherwise.
-          stillEligible: ({ user }) => user.emailVerified === true,
         }),
         sequence("search_paused", {
           start: last("search"),

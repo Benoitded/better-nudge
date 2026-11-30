@@ -81,12 +81,30 @@ function newSend(userId: string, key: string, patch: Partial<NewSend> = {}): New
   };
 }
 
-describe.skipIf(process.env.NUDGE_TEST_DB === "sqlite")("pglite", () => {
-  it("pglite enforces unique key", async () => {
+describe("database", () => {
+  it("runs on the adapter NUDGE_TEST_DB names", () => {
+    const ids: Record<string, string> = { "drizzle-pg": "drizzle", "prisma-sqlite": "prisma" };
+    expect(adapter.id).toBe(ids[process.env.NUDGE_TEST_DB ?? ""] ?? "kysely");
+  });
+
+  it("a second create on a unique key throws (nudgeActivity.key, nudgeSend.key, nudgeSetting.sequence, nudgeUnsubscribe.key)", async () => {
     const userId = await makeUser();
-    const data = { key: `dup:${userId}`, userId, scope: "all", createdAt: new Date() };
-    await adapter.create({ model: "nudgeUnsubscribe", data });
-    await expect(adapter.create({ model: "nudgeUnsubscribe", data })).rejects.toThrow();
+    const send = { ...newSend(userId, `dup:${userId}`), retryable: true, attempts: 1, createdAt: new Date() };
+    const setting = { sequence: `dup-${userId}`.toLowerCase(), mode: "off", updatedAt: new Date(), updatedBy: "t" };
+    const unsub = { key: `dup:${userId}`, userId, scope: "all", createdAt: new Date() };
+    const now = new Date();
+    const activity = { key: `dup:${userId}`, userId, event: "dup", firstAt: now, lastAt: now, count: 1 };
+    for (const [model, data] of [
+      ["nudgeActivity", activity],
+      ["nudgeSend", send],
+      ["nudgeSetting", setting],
+      ["nudgeUnsubscribe", unsub],
+    ] as const) {
+      await adapter.create({ model, data });
+      await expect(adapter.create({ model, data })).rejects.toThrow();
+    }
+    // Other tests read every setting row.
+    await adapter.deleteMany({ model: "nudgeSetting", where: [{ field: "sequence", value: setting.sequence }] });
   });
 });
 

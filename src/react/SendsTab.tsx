@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { SendStatus } from "../types";
+import { useNudgeSends } from "./hooks";
 import type { Labels } from "./labels";
-import { Loaded, type SendInfo, type SendsQuery, type TabProps, unwrap, useLoad } from "./shared";
+import { Loaded, OrganizationLine, type SendInfo, type TabProps, useCx, useSequenceNames } from "./shared";
 
 const PAGE = 50;
 const STATUSES: SendStatus[] = ["sent", "dry_run", "failed", "claimed"];
@@ -27,12 +28,13 @@ export const statusLabels = (l: Labels): Record<Shown, string> => ({
   stuck: l.statusStuck,
 });
 
-export const chip: Record<Shown, string> = {
-  sent: "live",
-  dry_run: "dry_run",
-  failed: "failed",
-  claimed: "off",
-  stuck: "failed",
+/** The colour of each shown status: red only for what needs a look, gray for what did not go out. */
+export const statusTone: Record<Shown, string> = {
+  sent: "",
+  dry_run: "nudge-muted",
+  failed: "nudge-bad",
+  claimed: "nudge-muted",
+  stuck: "nudge-bad",
 };
 
 /**
@@ -46,23 +48,19 @@ export function SendsTab({ client, l, locale }: TabProps) {
   const [sequence, setSequence] = useState("");
   const [status, setStatus] = useState("");
   const [offset, setOffset] = useState(0);
-  const [seqs] = useLoad(() => unwrap(client.nudge.admin.sequences()), [client]);
-  const [result] = useLoad(() => {
-    const query: SendsQuery = { offset: String(offset), limit: String(PAGE) };
-    if (sequence) query.sequence = sequence;
-    if (status) query.status = status;
-    return unwrap(client.nudge.admin.sends({ query }));
-  }, [client, sequence, status, offset]);
+  const { list, name } = useSequenceNames(client);
+  const sends = useNudgeSends(client, { sequence, status, offset, limit: PAGE });
+  const cx = useCx();
   const statusLabel = statusLabels(l);
-  const total = result.state === "ready" ? result.data.total : 0;
+  const total = sends.data?.total ?? 0;
 
   return (
     <>
-      <div className="nudge-toolbar">
-        <label className="nudge-field">
+      <div className={cx("nudge-toolbar")}>
+        <label className={cx("nudge-filter")}>
           <span>{l.sequence}</span>
           <select
-            className="nudge-select"
+            className={cx("nudge-select")}
             value={sequence}
             onChange={(e) => {
               setSequence(e.target.value);
@@ -70,18 +68,17 @@ export function SendsTab({ client, l, locale }: TabProps) {
             }}
           >
             <option value="">{l.all}</option>
-            {seqs.state === "ready" &&
-              seqs.data.sequences.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.id}
-                </option>
-              ))}
+            {list.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label ?? s.id}
+              </option>
+            ))}
           </select>
         </label>
-        <label className="nudge-field">
+        <label className={cx("nudge-filter")}>
           <span>{l.status}</span>
           <select
-            className="nudge-select"
+            className={cx("nudge-select")}
             value={status}
             onChange={(e) => {
               setStatus(e.target.value);
@@ -97,11 +94,11 @@ export function SendsTab({ client, l, locale }: TabProps) {
           </select>
         </label>
       </div>
-      <Loaded result={result} l={l} isEmpty={(d) => d.rows.length === 0}>
+      <Loaded query={sends} l={l} isEmpty={(d) => d.rows.length === 0}>
         {({ rows }) => (
           <>
-            <div className="nudge-scroll">
-              <table className="nudge-table">
+            <div className={cx("nudge-scroll")}>
+              <table className={cx("nudge-table nudge-table--stack")}>
                 <thead>
                   <tr>
                     <th>{l.date}</th>
@@ -118,20 +115,25 @@ export function SendsTab({ client, l, locale }: TabProps) {
                     const at = new Date(r.createdAt);
                     return (
                       <tr key={r.id}>
-                        <td className="nudge-nowrap">
+                        <td className={cx("nudge-nowrap")} data-label={l.date}>
                           <time dateTime={at.toISOString()}>
                             {at.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}
                           </time>
                         </td>
-                        <td>{r.to}</td>
-                        <td>{r.sequence}</td>
-                        <td>{r.step}</td>
-                        <td>
-                          <span className={`nudge-chip nudge-chip--${chip[shown]}`}>{statusLabel[shown]}</span>
+                        <td data-label={l.to}>
+                          {r.to}
+                          <OrganizationLine id={r.organizationId} name={r.organizationName} l={l} />
                         </td>
-                        <td>
+                        <td data-label={l.sequence}>{name(r.sequence)}</td>
+                        <td data-label={l.step}>
+                          <code className={cx("nudge-id")}>{r.step}</code>
+                        </td>
+                        <td className={cx(`nudge-nowrap ${statusTone[shown]}`)} data-label={l.status}>
+                          {statusLabel[shown]}
+                        </td>
+                        <td data-label={l.error}>
                           {r.error && (
-                            <span className="nudge-trunc" title={r.error}>
+                            <span className={cx("nudge-trunc nudge-muted")} title={r.error}>
                               {r.error}
                             </span>
                           )}
@@ -142,26 +144,30 @@ export function SendsTab({ client, l, locale }: TabProps) {
                 </tbody>
               </table>
             </div>
-            <div className="nudge-pager">
-              <span className="nudge-muted">
+            <div className={cx("nudge-pager")}>
+              <span className={cx("nudge-muted")}>
                 {offset + 1}-{Math.min(offset + PAGE, total)} {l.of} {total}
               </span>
-              <button
-                type="button"
-                className="nudge-btn"
-                disabled={offset === 0}
-                onClick={() => setOffset(offset - PAGE)}
-              >
-                {l.previous}
-              </button>
-              <button
-                type="button"
-                className="nudge-btn"
-                disabled={offset + PAGE >= total}
-                onClick={() => setOffset(offset + PAGE)}
-              >
-                {l.next}
-              </button>
+              {total > PAGE && (
+                <>
+                  <button
+                    type="button"
+                    className={cx("nudge-btn")}
+                    disabled={offset === 0}
+                    onClick={() => setOffset(offset - PAGE)}
+                  >
+                    {l.previous}
+                  </button>
+                  <button
+                    type="button"
+                    className={cx("nudge-btn")}
+                    disabled={offset + PAGE >= total}
+                    onClick={() => setOffset(offset + PAGE)}
+                  >
+                    {l.next}
+                  </button>
+                </>
+              )}
             </div>
           </>
         )}

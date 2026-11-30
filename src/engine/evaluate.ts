@@ -1,19 +1,30 @@
 import { parseDuration } from "../duration";
 import { withTimeout } from "../render";
-import { MAX_ATTEMPTS, type SendRow, type Store } from "../store";
-import type { Candidate, Mode, NudgeOptions, NudgeUser, SequenceDef, SkipReason } from "../types";
+import { MAX_ATTEMPTS, type Owner, type SendRow, type Store } from "../store";
+import type {
+  Candidate,
+  Mode,
+  NudgeMember,
+  NudgeOptions,
+  NudgeOrganization,
+  NudgeUser,
+  SequenceDef,
+  SkipReason,
+} from "../types";
 import { dueStep, scanWindow } from "./due";
 
 export type Resolved = Required<
   Pick<NudgeOptions, "dailyBudget" | "maxPerRun" | "maxRunMs" | "sendTimeoutMs" | "callbackTimeoutMs">
 > &
-  NudgeOptions & { graceMs: number; appUrl: string };
+  NudgeOptions & { graceMs: number; appUrl: string; secret: string };
 
 export interface Evaluated {
   seq: SequenceDef;
   candidate: Candidate;
   /** Set for rows that get past the already_sent checks; null otherwise or when the user no longer exists. */
   user: NudgeUser | null;
+  /** The organization of an organization sequence (null otherwise, or when it no longer exists). */
+  organization: NudgeOrganization | null;
   stepIndex: number;
   dueAt: Date;
   key: string;
@@ -29,10 +40,13 @@ const UNSTABLE_MS = 1000;
  * Fills the option defaults the engine relies on.
  * @param options - The nudge options.
  * @param appUrl - The resolved app URL.
+ * @param secret - The key of the links in emails (default: `options.secret`, optional).
  * @returns The options with grace in milliseconds, dailyBudget 1, maxPerRun 200, maxRunMs 240000, sendTimeoutMs and
  * callbackTimeoutMs 30000 by default.
+ * @throws Error when there is no link key at all.
  */
-export function resolveOptions(options: NudgeOptions, appUrl: string): Resolved {
+export function resolveOptions(options: NudgeOptions, appUrl: string, secret = options.secret): Resolved {
+  if (!secret) throw new Error("nudge has no link secret");
   return {
     ...options,
     dailyBudget: options.dailyBudget ?? 1,
@@ -42,6 +56,7 @@ export function resolveOptions(options: NudgeOptions, appUrl: string): Resolved 
     callbackTimeoutMs: options.callbackTimeoutMs ?? 30000,
     graceMs: parseDuration(options.grace ?? "48h"),
     appUrl,
+    secret,
   };
 }
 
@@ -50,12 +65,21 @@ export function resolveOptions(options: NudgeOptions, appUrl: string): Resolved 
  * @param mode - The mode the send runs in.
  * @param seqId - The sequence id.
  * @param stepId - The step id (never its index: inserting a step must not change the keys of the others).
- * @param userId - The user id.
+ * @param userId - The user id (the recipient).
  * @param anchor - The candidate's anchor.
- * @returns The key.
+ * @param organizationId - The organization, for an organization sequence (optional).
+ * @returns The key: `mode:sequence:step:user:anchor`, or `mode:sequence:step:organization:user:anchor`.
  */
-export function sendKey(mode: Exclude<Mode, "off">, seqId: string, stepId: string, userId: string, anchor: Date) {
-  return `${mode}:${seqId}:${stepId}:${userId}:${Math.floor(anchor.getTime() / 1000)}`;
+export function sendKey(
+  mode: Exclude<Mode, "off">,
+  seqId: string,
+  stepId: string,
+  userId: string,
+  anchor: Date,
+  organizationId?: string,
+) {
+  const who = organizationId === undefined ? userId : `${organizationId}:${userId}`;
+  return `${mode}:${seqId}:${stepId}:${who}:${Math.floor(anchor.getTime() / 1000)}`;
 }
 
 /**
@@ -85,7 +109,19 @@ async function* paged<T>(fetch: (after: string | null) => Promise<T[]>, cursor: 
   }
 }
 
-type Scanned = Candidate & { data: Record<string, unknown>; invalid?: true };
+type Scanned = Candidate & {
+  data: Record<string, unknown>;
+  invalid?: true;
+  organization?: NudgeOrganization;
+  /** An organization that is gone or has no recipient. */
+  noRecipient?: true;
+  /** What `recipients` threw. */
+  recipientError?: string;
+};
+
+/** Whose activity a candidate's triggers read: the organization in an organization sequence, the person otherwise. */
+const ownerOf = (c: Candidate): Owner =>
+  c.organizationId === undefined ? c.userId : { organizationId: c.organizationId };
 
 /**
  * The candidates of a sequence whose anchor may fall in the window (custom candidates() may return more).
@@ -105,21 +141,40 @@ async function* candidatesOf(
   window: { from: Date; to: Date },
   now: Date,
 ): AsyncGenerator<Scanned[]> {
+  const org = seq.scope === "organization";
   if (seq.candidates) {
-    const rows = await withTimeout(seq.candidates({ now, window }), opts.callbackTimeoutMs, "candidates timed out");
+    // Rows are checked by hand below: whatever the declared type, a project may return anything.
+    const rows: Array<Record<string, unknown>> = await withTimeout(
+      seq.candidates({ now, window }) as Promise<never[]>,
+      opts.callbackTimeoutMs,
+      "candidates timed out",
+    );
     const scanned = rows.map((c): Scanned => {
       const raw: unknown = c.anchor;
       const anchor = raw instanceof Date || typeof raw === "string" || typeof raw === "number" ? new Date(raw) : null;
-      const valid = typeof c.userId === "string" && c.userId !== "" && anchor && !Number.isNaN(anchor.getTime());
-      return valid
-        ? { ...c, anchor: anchor as Date, data: c.data ?? {} }
-        : { userId: String(c.userId), anchor: now, data: {}, invalid: true };
+      // An organization row names its organization; its recipients are filled in later, by expand.
+      const id = org ? c.organizationId : c.userId;
+      const valid = typeof id === "string" && id !== "" && anchor && !Number.isNaN(anchor.getTime());
+      const data = (c.data as Record<string, unknown> | undefined) ?? {};
+      if (!valid) return { userId: String(org ? "" : c.userId), anchor: now, data: {}, invalid: true };
+      return org
+        ? { userId: "", organizationId: id, anchor: anchor as Date, data }
+        : { userId: id, anchor: anchor as Date, data };
     });
     for (let i = 0; i < scanned.length; i += PAGE) yield scanned.slice(i, i + PAGE);
     return;
   }
   // validateSequences guarantees start when candidates is absent.
   const start = seq.start as NonNullable<SequenceDef["start"]>;
+  if (start.event === "organization.created") {
+    const orgs = paged(
+      (after) => store.listOrganizationsCreated(window.from, window.to, after, PAGE),
+      (o) => o.id,
+    );
+    for await (const page of orgs)
+      yield page.map((o) => ({ userId: "", organizationId: o.id, anchor: new Date(o.createdAt), data: {} }));
+    return;
+  }
   if (start.event === "signup") {
     const users = paged(
       (after) => store.listUsersCreated(window.from, window.to, after, PAGE),
@@ -133,8 +188,13 @@ async function* candidatesOf(
     (after) => store.listActivity(start.event, field, window.from, window.to, after, PAGE),
     (a) => a.key,
   );
+  // The same event name may be recorded for people and for organizations: keep the rows of this sequence's scope.
   for await (const page of rows)
-    yield page.map((a) => ({ userId: a.userId, anchor: a[field], data: a.lastData ?? {} }));
+    yield page.flatMap((a): Scanned[] => {
+      const base = { anchor: a[field], data: a.lastData ?? {} };
+      if (org) return a.organizationId ? [{ ...base, userId: "", organizationId: a.organizationId }] : [];
+      return a.userId ? [{ ...base, userId: a.userId }] : [];
+    });
 }
 
 /**
@@ -216,7 +276,7 @@ async function check(
   store: Store,
   opts: Resolved,
   seq: SequenceDef,
-  c: Candidate,
+  c: Candidate & { organization?: NudgeOrganization },
   stepIndex: number,
   key: string,
   mode: "live" | "dry_run",
@@ -225,7 +285,8 @@ async function check(
 ): Promise<Checked> {
   const step = seq.steps[stepIndex];
   if (taken(batch.sends.get(key))) return { skip: "already_sent", user: null };
-  if (await store.hasSendSince(seq.id, step.id, c.userId, mode, c.anchor)) return { skip: "already_sent", user: null };
+  if (await store.hasSendSince(seq.id, step.id, c.userId, mode, c.anchor, c.organizationId))
+    return { skip: "already_sent", user: null };
   const user = batch.users.get(c.userId) ?? null;
   const skip = (reason: SkipReason): Checked => ({ skip: reason, user });
   const scopes = batch.scopes.get(c.userId);
@@ -233,12 +294,14 @@ async function check(
   if (scopes?.has("suppressed")) return skip("suppressed");
   const marketing = step.category === "marketing";
   if (marketing && (scopes?.has("all") || scopes?.has(seq.id))) return skip("unsubscribed");
+  // Transactional steps ignore this rule: a "confirm your email" reminder must reach an unverified address.
+  if (marketing && user && !opts.sendToUnverified && !user.emailVerified) return skip("unverified");
   for (const w of seq.stopWhen) {
     // A stop function needs the user; without one, no_recipient below skips the candidate anyway.
     if (typeof w === "function") {
       if (user && (await userCode(() => w({ ...c, user }), opts.callbackTimeoutMs))) return skip("stopped");
     } else {
-      const activity = await store.getActivity(c.userId, w.event);
+      const activity = await store.getActivity(ownerOf(c), w.event);
       if (activity && activity.lastAt > c.anchor) return skip("stopped");
     }
   }
@@ -261,9 +324,9 @@ async function check(
     if (!inSendWindow(sendWindow, hourIn(now, zone, sendWindow.defaultTimeZone ?? "UTC"))) return skip("outside_hours");
   }
   const start = seq.start;
-  if (start && start.event !== "signup") {
+  if (start && start.event !== "signup" && start.event !== "organization.created") {
     // The scan may be minutes old: the person may have come back since, which moves the anchor.
-    const activity = await store.getActivity(c.userId, start.event);
+    const activity = await store.getActivity(ownerOf(c), start.event);
     const current = start.kind === "first" ? activity?.firstAt : activity?.lastAt;
     if (!current || seconds(current) !== seconds(c.anchor)) return skip("stopped");
   }
@@ -274,7 +337,74 @@ async function check(
   if (recent?.has("suppressed")) return skip("suppressed");
   if (marketing && (recent?.has("all") || recent?.has(seq.id))) return skip("unsubscribed");
   if (!fresh || fresh.banned || !fresh.email) return { skip: "no_recipient", user: fresh };
+  if (c.organizationId !== undefined) {
+    // The organization may have been deleted, or the recipient may have left it or changed role, since the batch.
+    const id = c.organizationId;
+    const [orgs, members] = await Promise.all([store.getOrganizations([id]), store.listMembers([id])]);
+    const current = orgs.get(id);
+    if (!current || !(await recipientsOf(seq, current, members.get(id) ?? [], opts)).includes(c.userId))
+      return { skip: "no_recipient", user: fresh };
+  }
   return { skip: null, user: fresh };
+}
+
+/**
+ * The user ids an organization sequence sends to, for one organization.
+ * @param seq - The sequence (its `recipients`, default ["owner"]).
+ * @param organization - The organization.
+ * @param members - Its members.
+ * @param opts - The resolved options (callbackTimeoutMs).
+ * @returns The ids, each once.
+ * @throws UserCodeError when a `recipients` function throws or times out.
+ */
+async function recipientsOf(
+  seq: SequenceDef,
+  organization: NudgeOrganization,
+  members: NudgeMember[],
+  opts: Resolved,
+): Promise<string[]> {
+  const r = seq.recipients ?? ["owner"];
+  if (typeof r === "function") {
+    const ids = await userCode(() => r(organization, members), opts.callbackTimeoutMs);
+    return [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === "string" && id !== ""))];
+  }
+  // Better Auth stores several roles comma-separated: "owner,admin".
+  const ids = members.filter((m) => m.role.split(",").some((role) => r.includes(role.trim()))).map((m) => m.userId);
+  return [...new Set(ids)];
+}
+
+/**
+ * Turns a page of organization candidates into one row per recipient, reading the organizations and their members
+ * in batch. A gone organization or one without recipients stays one row, `noRecipient`; a `recipients` function
+ * that throws leaves one row with `recipientError`.
+ * @param store - The store.
+ * @param opts - The resolved options.
+ * @param seq - The organization sequence.
+ * @param page - The candidates, `userId` empty.
+ * @returns The rows, `userId` the recipient and `organization` set.
+ */
+async function expand(store: Store, opts: Resolved, seq: SequenceDef, page: Scanned[]): Promise<Scanned[]> {
+  const ids = page.flatMap((c) => (c.invalid || c.organizationId === undefined ? [] : [c.organizationId]));
+  const [orgs, members] = await Promise.all([store.getOrganizations(ids), store.listMembers(ids)]);
+  const out: Scanned[] = [];
+  for (const c of page) {
+    const organization = c.organizationId === undefined ? undefined : orgs.get(c.organizationId);
+    if (c.invalid || !organization) {
+      out.push(c.invalid ? c : { ...c, noRecipient: true });
+      continue;
+    }
+    let recipients: string[];
+    try {
+      recipients = await recipientsOf(seq, organization, members.get(organization.id) ?? [], opts);
+    } catch (err) {
+      if (!(err instanceof UserCodeError)) throw err;
+      out.push({ ...c, organization, recipientError: err.message });
+      continue;
+    }
+    if (recipients.length === 0) out.push({ ...c, organization, noRecipient: true });
+    for (const userId of recipients) out.push({ ...c, userId, organization });
+  }
+  return out;
 }
 
 /**
@@ -298,8 +428,14 @@ export async function* evaluate(store: Store, opts: Resolved, seq: SequenceDef, 
     if (!said.has(tag)) console[kind](`[better-nudge] sequence ${seq.id}: ${text}`);
     said.add(tag);
   };
-  for await (const page of candidatesOf(store, opts, seq, scanWindow(seq.steps, opts.graceMs, now), now)) {
-    const rows = page.flatMap(({ invalid, ...candidate }) => {
+  for await (const scanned of candidatesOf(store, opts, seq, scanWindow(seq.steps, opts.graceMs, now), now)) {
+    // Only the candidates with a due step need their recipients: the organizations of the others are never read.
+    const isDue = (c: Scanned) =>
+      c.invalid ||
+      c.anchor.getTime() > now.getTime() - UNSTABLE_MS ||
+      dueStep(c.anchor, seq.steps, opts.graceMs, now) !== null;
+    const page = seq.scope === "organization" ? await expand(store, opts, seq, scanned.filter(isDue)) : scanned;
+    const rows = page.flatMap(({ invalid, noRecipient, recipientError, organization, ...candidate }) => {
       const unstable = !invalid && candidate.anchor.getTime() > now.getTime() - UNSTABLE_MS;
       // An unstable anchor is never due yet, so it is reported against the first step; so is an invalid row.
       const due =
@@ -307,18 +443,25 @@ export async function* evaluate(store: Store, opts: Resolved, seq: SequenceDef, 
           ? { index: 0, dueAt: new Date(candidate.anchor.getTime() + seq.steps[0].afterMs) }
           : dueStep(candidate.anchor, seq.steps, opts.graceMs, now);
       if (!due) return [];
-      const key = sendKey(mode, seq.id, seq.steps[due.index].id, candidate.userId, candidate.anchor);
-      return [{ candidate, due, key, invalid, unstable }];
+      const { userId, anchor, organizationId } = candidate;
+      const key = sendKey(mode, seq.id, seq.steps[due.index].id, userId, anchor, organizationId);
+      const pre: SkipReason | undefined = noRecipient ? "no_recipient" : recipientError ? "error" : undefined;
+      return [{ candidate, organization: organization ?? null, due, key, invalid, unstable, pre, recipientError }];
     });
-    const checked = rows.filter((r) => !r.invalid && !r.unstable);
+    const checked = rows.filter((r) => !r.invalid && !r.unstable && !r.pre);
     const sends = await store.findSends(checked.map((r) => r.key));
     // Users and unsubscribes are read only for the rows the send keys leave due.
     const ids = checked.filter((r) => !taken(sends.get(r.key))).map((r) => r.candidate.userId);
     const [users, scopes] = await Promise.all([store.getUsers(ids), store.unsubscribedScopes(ids)]);
     const batch: Batch = { sends, users, scopes };
-    for (const { candidate, due, key, invalid, unstable } of rows) {
+    for (const { candidate, organization, due, key, invalid, unstable, pre, recipientError } of rows) {
       let result: Checked;
-      if (invalid) {
+      if (recipientError) {
+        once("error", `recipients threw for organization ${candidate.organizationId}: ${recipientError}`, "recipients");
+        result = { skip: "error", user: null };
+      } else if (pre) {
+        result = { skip: pre, user: null };
+      } else if (invalid) {
         once("warn", "candidates() returned an invalid row (userId must be a string, anchor a valid date)");
         result = { skip: "error", user: null };
       } else if (unstable) {
@@ -326,18 +469,38 @@ export async function* evaluate(store: Store, opts: Resolved, seq: SequenceDef, 
         result = { skip: "unstable_anchor", user: null };
       } else {
         try {
-          result = await check(store, opts, seq, candidate, due.index, key, mode, now, batch);
+          result = await check(
+            store,
+            opts,
+            seq,
+            organization ? { ...candidate, organization } : candidate,
+            due.index,
+            key,
+            mode,
+            now,
+            batch,
+          );
         } catch (err) {
           if (!(err instanceof UserCodeError)) throw err;
           once(
             "error",
-            `a stop condition, stillEligible, canReceive or timeZone threw for user ${candidate.userId}: ${err.message}`,
+            `a stop condition, stillEligible, canReceive, timeZone or recipients threw for user ${candidate.userId}: ${err.message}`,
             "user-code",
           );
           result = { skip: "error", user: null };
         }
       }
-      yield { seq, candidate, user: result.user, stepIndex: due.index, dueAt: due.dueAt, key, mode, skip: result.skip };
+      yield {
+        seq,
+        candidate,
+        user: result.user,
+        organization,
+        stepIndex: due.index,
+        dueAt: due.dueAt,
+        key,
+        mode,
+        skip: result.skip,
+      };
     }
   }
 }

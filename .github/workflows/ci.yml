@@ -20,11 +20,14 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: NUDGE_TEST_DB=sqlite pnpm test
+      - run: NUDGE_TEST_DB=drizzle-pg pnpm test
+      - run: NUDGE_TEST_DB=prisma-sqlite pnpm test
       - run: pnpm build
       - run: pnpm check:exports
 
   # The plugin's floor (engines.node >=20). vitest and tsdown need Node 22, so they run there, then the built package
-  # is checked on Node 20 against PGlite (node:sqlite needs 22.5, so no SQLite here).
+  # is checked on Node 20 against PGlite (node:sqlite needs 22.5, so no SQLite here). Pinned to 20.19, the first
+  # Node 20 whose require() loads ES modules, which the README promises to CommonJS code.
   node20:
     runs-on: ubuntu-latest
     steps:
@@ -38,8 +41,8 @@ jobs:
       - run: pnpm build
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-      - run: node --version && node tests/smoke/node20.mjs
+          node-version: "20.19"
+      - run: node --version && node tests/smoke/node20.mjs && node tests/smoke/require.cjs
 
   better-auth:
     runs-on: ubuntu-latest
@@ -57,4 +60,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm add -D better-auth@${{ matrix.better-auth }}
       - run: pnpm test
+      # No drizzle-pg or prisma-sqlite here: their schemas in tests/fixtures are generated for the pinned better-auth
+      # (the core tables change between versions), as a real project regenerates them when it upgrades.
       - run: NUDGE_TEST_DB=sqlite pnpm test

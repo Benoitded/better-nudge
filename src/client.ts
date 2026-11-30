@@ -1,4 +1,5 @@
 import type { BetterAuthClientPlugin } from "better-auth/client";
+import { NUDGE_ERROR_CODES } from "./errors";
 import type { nudge } from "./plugin";
 
 /**
@@ -9,6 +10,7 @@ export const nudgeClient = () =>
   ({
     id: "nudge",
     $InferServerPlugin: {} as ReturnType<typeof nudge>,
+    $ERROR_CODES: NUDGE_ERROR_CODES,
     // The inferred client defaults to POST when it sends a body; these reads send none.
     pathMethods: {
       "/nudge/admin/sequences": "GET",

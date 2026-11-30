@@ -146,6 +146,8 @@ describe("unsubscribe endpoints", () => {
     expect(html).toContain('method="POST"');
     expect(html).toContain(`action="?t=${encodeURIComponent(token)}"`);
     expect(html).toContain('name="scope" value="all"');
+    // The question names the sequence the button unsubscribes from when "all" is left unticked.
+    expect(html).toContain("Stop receiving the \u201ca\u201d emails?");
   });
 
   it("the French page speaks French and lists one checkbox per marketing sequence", async () => {

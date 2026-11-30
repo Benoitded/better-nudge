@@ -104,7 +104,7 @@ describe("preferences", () => {
     // A forwarded email must not opt its reader back in.
     const back = await update(t, { scope: "all", subscribed: true });
     expect(back.status).toBe(403);
-    expect(await back.json()).toEqual({ error: "sign in to resubscribe" });
+    expect(await back.json()).toEqual({ error: "sign in to resubscribe", code: "SIGN_IN_TO_RESUBSCRIBE" });
     expect(await prefs(alice.headers)).toMatchObject({ all: false, canResubscribe: true });
     expect((await update(alice.headers, { scope: "all", subscribed: true })).status).toBe(200);
     expect(await countUnsubscribes()).toBe(0);
@@ -135,7 +135,7 @@ describe("preferences", () => {
       await update(new Headers(), { scope: "all", subscribed: false }),
     ]) {
       expect(res.status).toBe(401);
-      expect(await res.json()).toEqual({ error: expect.any(String) });
+      expect(await res.json()).toEqual({ error: expect.any(String), code: expect.any(String) });
     }
     expect(await countUnsubscribes()).toBe(0);
   });
@@ -149,11 +149,11 @@ describe("preferences", () => {
     ]) {
       const res = await update(alice.headers, body);
       expect(res.status, body.scope).toBe(400);
-      expect(await res.json()).toEqual({ error: "unknown scope" });
+      expect(await res.json()).toEqual({ error: "unknown scope", code: "UNKNOWN_SCOPE" });
     }
     const res = await update(alice.headers, { scope: "all", subscribed: "no" });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: "subscribed must be a boolean" });
+    expect(await res.json()).toEqual({ error: "subscribed must be a boolean", code: "INVALID_INPUT" });
     expect(await countUnsubscribes()).toBe(0);
   });
 
@@ -173,7 +173,7 @@ describe("preferences", () => {
       for (const who of [token, bob.headers]) {
         const r = await update(who, body);
         expect(r.status).toBe(403);
-        expect(await r.json()).toEqual({ error: "this address is suppressed" });
+        expect(await r.json()).toEqual({ error: "this address is suppressed", code: "ADDRESS_SUPPRESSED" });
       }
     }
     expect(await prefs(token)).toMatchObject({ all: true, suppressed: true });
@@ -223,7 +223,7 @@ describe("admin user record, admin unsubscribe and export", () => {
     expect((await get("/nudge/admin/user?email=carol@example.com", new Headers())).status).toBe(401);
     const denied = await get("/nudge/admin/user?email=carol@example.com", alice.headers);
     expect(denied.status).toBe(403);
-    expect(await denied.json()).toEqual({ error: "forbidden" });
+    expect(await denied.json()).toEqual({ error: "forbidden", code: "FORBIDDEN" });
     expect((await post("/nudge/admin/unsubscribe", alice.headers, { userId: carol.id, scope: "all" })).status).toBe(
       403,
     );
@@ -250,7 +250,7 @@ describe("admin user record, admin unsubscribe and export", () => {
     ] as const) {
       const res = await get(`/nudge/admin/user${q}`, admin.headers);
       expect(res.status).toBe(status);
-      expect(await res.json()).toEqual({ error });
+      expect(await res.json()).toEqual({ error, code: expect.any(String) });
     }
 
     const set = (body: unknown) => post("/nudge/admin/unsubscribe", admin.headers, body);
@@ -274,7 +274,7 @@ describe("admin user record, admin unsubscribe and export", () => {
     ] as const) {
       const res = await set(body);
       expect(res.status).toBe(status);
-      expect(await res.json()).toEqual({ error });
+      expect(await res.json()).toEqual({ error, code: expect.any(String) });
     }
   });
 

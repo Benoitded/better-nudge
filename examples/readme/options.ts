@@ -10,6 +10,16 @@ export const renamed = {
   schema: { nudgeSend: { modelName: "nudge_sends" } },
 } satisfies Partial<NudgeOptions>;
 
+// Its own link key, so rotating BETTER_AUTH_SECRET keeps the links already sent working (32+ characters).
+export const linkKey = {
+  secret: process.env.NUDGE_SECRET,
+} satisfies Partial<NudgeOptions>;
+
+// Marketing steps to unverified addresses too (default: skipped "unverified"; transactional steps always go).
+export const unverified = {
+  sendToUnverified: true,
+} satisfies Partial<NudgeOptions>;
+
 // Your own unsubscribe page (the token arrives as ?t=). Without it the built-in page is used.
 export const ownPage = {
   unsubscribe: { redirectTo: "/unsubscribe", locale: "fr" },

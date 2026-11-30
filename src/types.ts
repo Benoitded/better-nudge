@@ -16,6 +16,7 @@ export type SkipReason =
   | "unstable_anchor"
   | "suppressed"
   | "outside_hours"
+  | "unverified"
   | "error";
 
 export interface NudgeUser {
@@ -28,6 +29,23 @@ export interface NudgeUser {
   role?: string | null;
   [k: string]: unknown;
 }
+/** An organization of Better Auth's organization plugin, as stored (its own extra fields included). */
+export interface NudgeOrganization {
+  id: string;
+  name: string;
+  slug: string;
+  createdAt: Date;
+  [k: string]: unknown;
+}
+/** A member row of Better Auth's organization plugin; `role` may hold several roles, comma-separated. */
+export interface NudgeMember {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: string;
+  createdAt: Date;
+  [k: string]: unknown;
+}
 export interface EmailContent {
   subject: string;
   html?: string;
@@ -37,7 +55,10 @@ export interface EmailContent {
   tags?: Record<string, string>;
 }
 export interface TemplateContext<D = Record<string, unknown>> {
+  /** The recipient. */
   user: NudgeUser;
+  /** The organization the email is about, for an organization sequence (a sample one in admin previews). */
+  organization?: NudgeOrganization;
   /** The candidate's data; partial because a preview or an older row may lack a field. */
   data: Partial<D>;
   /** Aborted when the template times out. */
@@ -57,12 +78,36 @@ export interface Trigger {
   event: string;
 }
 export interface Candidate {
+  /** The recipient; for an organization sequence, one of the organization's recipients. */
   userId: string;
+  /** Set for an organization sequence. */
+  organizationId?: string;
   anchor: Date;
   data?: Record<string, unknown>;
 }
-export type CandidateInput = Omit<Candidate, "anchor"> & { anchor: Date | string | number };
-export type StopFn = (c: Candidate & { user: NudgeUser }) => boolean | Promise<boolean>;
+/** A row returned by `candidates` in a person sequence. */
+export interface CandidateInput {
+  userId: string;
+  anchor: Date | string | number;
+  data?: Record<string, unknown>;
+}
+/** A row returned by `candidates` in an organization sequence: the recipients come from `recipients`. */
+export interface OrganizationCandidateInput {
+  organizationId: string;
+  anchor: Date | string | number;
+  data?: Record<string, unknown>;
+}
+export type StopFn = (
+  c: Candidate & { user: NudgeUser; organization?: NudgeOrganization },
+) => boolean | Promise<boolean>;
+/**
+ * Who receives an organization sequence: member roles (a member matches when one of its comma-separated roles is
+ * listed), or a function returning user ids.
+ */
+export type Recipients =
+  | string[]
+  | ((organization: NudgeOrganization, members: NudgeMember[]) => string[] | Promise<string[]>);
+type CandidatesFn<T> = (args: { now: Date; window: { from: Date; to: Date } }) => Promise<T[]>;
 
 export interface StepDef {
   /** Stable id, part of the send key. */
@@ -76,12 +121,16 @@ export interface StepDef {
 }
 export interface SequenceDef {
   id: string;
+  /** "user" (default): one email per person. "organization": one email per recipient of each organization. */
+  scope: "user" | "organization";
+  /** Organization sequences only (default `["owner"]`). */
+  recipients?: Recipients;
   /** Shown to people on the preferences page (default: the id). */
   label?: string;
   description?: string;
   start?: Trigger;
   /** May return the anchor as a Date, an ISO string or a timestamp; invalid rows are skipped "error". */
-  candidates?: (args: { now: Date; window: { from: Date; to: Date } }) => Promise<CandidateInput[]>;
+  candidates?: CandidatesFn<CandidateInput> | CandidatesFn<OrganizationCandidateInput>;
   steps: StepDef[];
   stopWhen: Array<Trigger | StopFn>;
   stillEligible?: StopFn;
@@ -105,8 +154,16 @@ export interface SendContext {
   signal: AbortSignal;
 }
 export interface NudgeOptions {
-  /** Signs the unsubscribe links (32+ characters). */
-  secret: string;
+  /**
+   * Signs the links in emails (32+ characters). Default: a key derived from Better Auth's own secret, so rotating
+   * `BETTER_AUTH_SECRET` then invalidates the links already sent; set this to keep them across a rotation.
+   */
+  secret?: string;
+  /**
+   * Also send marketing steps to addresses Better Auth has not verified (default false: they are skipped
+   * "unverified"). Transactional steps ignore this rule, so a "confirm your email" reminder still reaches them.
+   */
+  sendToUnverified?: boolean;
   /** Bearer token of the cron route GET or POST /nudge/run (16+ characters). Without it the route is disabled. */
   cronSecret?: string;
   /** Events the browser may send to POST /nudge/track (default none). The reserved ones cannot be listed. */
@@ -181,6 +238,9 @@ export interface PlanRow {
   step: string;
   userId: string;
   email: string | null;
+  /** Set for an organization sequence; the name is null once the organization is gone. */
+  organizationId: string | null;
+  organizationName: string | null;
   anchor: string;
   dueAt: string;
   skip: SkipReason | null;

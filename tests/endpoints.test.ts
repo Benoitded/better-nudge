@@ -1,10 +1,13 @@
+import { betterAuth } from "better-auth";
 import type { BetterAuthOptions } from "better-auth/types";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { on, sequence, step } from "../src/define";
+import { on, sequence, step, ValidationError } from "../src/define";
 import { resolveRequest } from "../src/endpoints/shared";
+import { NUDGE_ERROR_CODES } from "../src/errors";
+import { nudge } from "../src/plugin";
 import { createStore } from "../src/store";
 import type { NudgeOptions, OutgoingEmail } from "../src/types";
-import { verifyUnsubscribe } from "../src/unsubscribe";
+import { linkSecret, signUnsubscribe, verifyUnsubscribe } from "../src/unsubscribe";
 import { makeAuth } from "./helpers/makeAuth";
 
 const secret = "endpoints-secret-endpoints-secret-1234";
@@ -90,12 +93,208 @@ describe("nudge options", () => {
   });
 });
 
+describe("link secret", () => {
+  const { secret: _, ...noSecret } = options;
+
+  it("without secret, links are signed with a key derived from Better Auth's secret, never the raw one", async () => {
+    const h = await makeAuth(noSecret);
+    try {
+      const authSecret = (await h.auth.$context).secret;
+      const page = (t: string) =>
+        h.auth.handler(new Request(url(`/nudge/unsubscribe?t=${encodeURIComponent(t)}`))).then((r) => r.status);
+      const u = await h.adapter.create<{ id: string }>({
+        model: "user",
+        data: { name: "l", email: "l@example.com", emailVerified: true, createdAt: new Date(), updatedAt: new Date() },
+      });
+      expect(await page(await signUnsubscribe(await linkSecret(undefined, authSecret), u.id, "welcome"))).toBe(200);
+      expect(await page(await signUnsubscribe(authSecret, u.id, "welcome"))).toBe(400);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("after a versioned rotation, links signed under an older secret still open; an unknown secret's do not", async () => {
+    const [current, previous, unknown] = ["current", "previous", "unknown"].map((v) => `${v}-secret-`.padEnd(40, "x"));
+    const legacy = "test-secret-test-secret-test-secret";
+    const h = await makeAuth(noSecret, {
+      secrets: [
+        { version: 2, value: current },
+        { version: 1, value: previous },
+      ],
+    });
+    try {
+      const page = (t: string) =>
+        h.auth.handler(new Request(url(`/nudge/unsubscribe?t=${encodeURIComponent(t)}`))).then((r) => r.status);
+      const u = await h.adapter.create<{ id: string }>({
+        model: "user",
+        data: { name: "r", email: "r@example.com", emailVerified: true, createdAt: new Date(), updatedAt: new Date() },
+      });
+      const link = async (authSecret: string) =>
+        signUnsubscribe(await linkSecret(undefined, authSecret), u.id, "welcome");
+      // New links are signed with the key of the current version.
+      expect((await resolveRequest(noSecret, { context: await h.auth.$context })).secret).toBe(
+        await linkSecret(undefined, current),
+      );
+      expect(await page(await link(current))).toBe(200);
+      expect(await page(await link(previous))).toBe(200);
+      expect(await page(await link(legacy))).toBe(200);
+      expect(await page(await link(unknown))).toBe(400);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("an explicit secret wins, and a short one throws ValidationError", () => {
+    expect(() => nudge({ ...options, secret: "short" })).toThrow(ValidationError);
+  });
+
+  it("a short Better Auth secret leaves auth working and turns the plugin off: one error at startup, NUDGE_DISABLED on its routes", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = await makeAuth(
+      { ...noSecret, cronSecret: "c".repeat(16) },
+      { secret: "too-short", emailAndPassword: { enabled: true } },
+    );
+    try {
+      // Once, at startup (Better Auth may log its own warning about the secret too).
+      const ours = error.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith("[better-nudge]"));
+      expect(ours).toEqual([expect.stringContaining("[better-nudge] disabled: set Better Auth's secret")]);
+      // Sign-up and sign-in are untouched.
+      const email = "short@example.com";
+      await h.auth.api.signUpEmail({ body: { email, password: "password-1234", name: "s" } });
+      const signIn = await h.auth.api.signInEmail({ body: { email, password: "password-1234" }, returnHeaders: true });
+      const cookie = signIn.headers
+        .getSetCookie()
+        .map((c) => c.split(";")[0])
+        .join("; ");
+      // Tracking still records: the activity is there for when the secret is fixed.
+      const tracked = await h.auth.handler(
+        new Request(url("/nudge/track"), {
+          method: "POST",
+          headers: { cookie, origin: "http://localhost:3000", "content-type": "application/json" },
+          body: JSON.stringify({ event: "x" }),
+        }),
+      );
+      expect(tracked.status).not.toBe(503);
+      const disabled = {
+        error: expect.stringContaining("better-nudge is disabled: set Better Auth's secret"),
+        code: "NUDGE_DISABLED",
+      };
+      const cron = await h.auth.handler(
+        new Request(url("/nudge/run"), { headers: { authorization: `Bearer ${"c".repeat(16)}` } }),
+      );
+      expect(cron.status).toBe(503);
+      expect(await cron.json()).toEqual(disabled);
+      await expect(h.auth.api.nudgeRun()).rejects.toMatchObject({ statusCode: 503, body: disabled });
+      const link = await h.auth.handler(new Request(url("/nudge/unsubscribe?t=x.y")));
+      expect(link.status).toBe(503);
+      expect(await link.json()).toEqual(disabled);
+      const prefs = await h.auth.handler(new Request(url("/nudge/preferences?t=x.y")));
+      expect(await prefs.json()).toEqual(disabled);
+    } finally {
+      error.mockRestore();
+      await h.close();
+    }
+  });
+
+  it("refuses Better Auth's public default secret as the link key source, unless secret is set, without failing startup", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("BETTER_AUTH_SECRET", "");
+    vi.stubEnv("AUTH_SECRET", "");
+    vi.stubEnv("BETTER_AUTH_SECRETS", "");
+    try {
+      const make = (o: NudgeOptions) => betterAuth({ baseURL: "http://localhost:3000", plugins: [nudge(o)] });
+      expect((await make(options).$context).secret).toBe("better-auth-secret-12345678901234567890");
+      expect(error).not.toHaveBeenCalled();
+      const auth = make(noSecret);
+      await auth.$context;
+      expect(error.mock.calls.some((c) => String(c[0]).includes("public default secret"))).toBe(true);
+      await expect(auth.api.nudgeRun()).rejects.toMatchObject({ body: { code: "NUDGE_DISABLED" } });
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+});
+
+describe("error codes and rate limits", () => {
+  it("declares $ERROR_CODES and rate limits on the public routes", () => {
+    const plugin = nudge(options);
+    expect(plugin.$ERROR_CODES.USER_NOT_FOUND).toEqual({ code: "USER_NOT_FOUND", message: "user not found" });
+    const rule = (path: string) => plugin.rateLimit.find((r) => r.pathMatcher(path));
+    expect(rule("/nudge/track")).toMatchObject({ window: 60, max: 60 });
+    expect(rule("/nudge/unsubscribe")).toBeUndefined();
+    expect(rule("/nudge/unsubscribe/choices")).toBeUndefined();
+    expect(rule("/nudge/preferences/update")).toMatchObject({ window: 60, max: 30 });
+    expect(rule("/nudge/run")).toBeUndefined();
+    expect(Object.keys(NUDGE_ERROR_CODES).every((k) => /^[A-Z_]+$/.test(k))).toBe(true);
+  });
+
+  it("answers 429 past the limit, and Better Auth's customRules override it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const h = await makeAuth(options, {
+      rateLimit: { enabled: true, customRules: { "/nudge/preferences": { window: 60, max: 2 } } },
+    });
+    try {
+      const hit = () => h.auth.handler(new Request(url("/nudge/preferences?t=x"))).then((r) => r.status);
+      expect([await hit(), await hit(), await hit()]).toEqual([401, 401, 429]);
+    } finally {
+      await h.close();
+      warn.mockRestore();
+    }
+  });
+
+  it("never limits one-click unsubscribes, which mail providers send from shared IPs", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const h = await makeAuth(options, { rateLimit: { enabled: true } });
+    try {
+      const now = new Date();
+      const ids: string[] = [];
+      for (let i = 0; i < 15; i++) {
+        const u = await h.adapter.create<{ id: string }>({
+          model: "user",
+          data: { name: `r${i}`, email: `r${i}@example.com`, emailVerified: true, createdAt: now, updatedAt: now },
+        });
+        ids.push(u.id);
+      }
+      const statuses: number[] = [];
+      for (const id of ids) {
+        const t = await signUnsubscribe(secret, id, "welcome");
+        const res = await h.auth.handler(
+          new Request(url(`/nudge/unsubscribe?t=${encodeURIComponent(t)}`), {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "203.0.113.7" },
+            body: "List-Unsubscribe=One-Click",
+          }),
+        );
+        statuses.push(res.status);
+      }
+      expect(statuses).toEqual(ids.map(() => 200));
+      const store = createStore(h.adapter);
+      for (const id of ids) expect((await store.listUnsubscribes(id)).map((r) => r.scope)).toEqual(["all"]);
+    } finally {
+      await h.close();
+      warn.mockRestore();
+    }
+  });
+});
+
 describe("resolveRequest", () => {
-  const at = (baseURL: string) => ({ context: { baseURL, options: {} } });
-  it("strips a trailing slash from appUrl and needs appUrl or a baseURL", () => {
-    expect(resolveRequest({ ...options, appUrl: "https://app.test/" }, at("")).appUrl).toBe("https://app.test");
-    expect(resolveRequest(options, at("http://localhost:3000/api/auth")).appUrl).toBe("http://localhost:3000");
-    expect(() => resolveRequest(options, at(""))).toThrow("nudge needs appUrl or a Better Auth baseURL");
+  const at = (baseURL: string) => ({ context: { baseURL, secret: "a".repeat(32), options: {} } });
+  it("strips a trailing slash from appUrl and needs appUrl or a baseURL", async () => {
+    expect((await resolveRequest({ ...options, appUrl: "https://app.test/" }, at(""))).appUrl).toBe("https://app.test");
+    expect((await resolveRequest(options, at("http://localhost:3000/api/auth"))).appUrl).toBe("http://localhost:3000");
+    await expect(resolveRequest(options, at(""))).rejects.toThrow("nudge needs appUrl or a Better Auth baseURL");
+  });
+
+  it("derives the link key from Better Auth's secret unless secret is set", async () => {
+    const { secret: _, ...noSecret } = options;
+    const derived = (await resolveRequest(noSecret, at("http://x.test"))).secret;
+    expect(derived).not.toBe("a".repeat(32));
+    expect(derived).toHaveLength(43);
+    expect((await resolveRequest(noSecret, at("http://x.test"))).secret).toBe(derived);
+    expect((await resolveRequest(options, at("http://x.test"))).secret).toBe(options.secret);
   });
 });
 
@@ -114,7 +313,7 @@ describe("cron route", () => {
     for (const bad of [undefined, `Basic ${cron}`, "Bearer nope", `Bearer ${cron}x`, "Bearer undefined"]) {
       const res = await hit(withCron, bad);
       expect(res.status).toBe(401);
-      expect(await res.json()).toEqual({ error: "unauthorized" });
+      expect(await res.json()).toEqual({ error: "unauthorized", code: "UNAUTHORIZED" });
     }
     // The POST has no body and no content-type, like a cron's.
     for (const method of ["GET", "POST"]) {
@@ -128,7 +327,7 @@ describe("cron route", () => {
   it("is disabled without cronSecret, even with the main secret", async () => {
     const r = await hit(ctx, `Bearer ${secret}`);
     expect(r.status).toBe(401);
-    expect(await r.json()).toEqual({ error: "cron route disabled: set cronSecret" });
+    expect(await r.json()).toEqual({ error: "cron route disabled: set cronSecret", code: "CRON_DISABLED" });
   });
 
   it("nudgeRun runs from the server without a header", async () => {
@@ -157,7 +356,7 @@ describe("admin routes", () => {
       expect((await hit(new Headers(), r)).status, `${r[1]} anonymous`).toBe(401);
       const res = await hit(userH, r);
       expect(res.status, `${r[1]} user`).toBe(403);
-      expect(await res.json()).toMatchObject({ error: "forbidden" });
+      expect(await res.json()).toEqual({ error: "forbidden", code: "FORBIDDEN" });
       expect((await hit(adminH, r)).status, `${r[1]} admin`).toBe(200);
     }
   });
@@ -188,7 +387,7 @@ describe("admin routes", () => {
     expect((await post("/nudge/admin/mode", adminH, { sequence: "welcome", mode: "on" })).status).toBe(400);
     const unknown = await post("/nudge/admin/mode", adminH, { sequence: "nope", mode: "off" });
     expect(unknown.status).toBe(404);
-    expect(await unknown.json()).toMatchObject({ error: "unknown sequence" });
+    expect(await unknown.json()).toEqual({ error: "unknown sequence", code: "UNKNOWN_SEQUENCE" });
     await ctx.auth.api.nudgeAdminSetMode({ headers: adminH, body: { sequence: "welcome", mode: "dry_run" } });
   });
 
@@ -272,7 +471,7 @@ describe("admin routes", () => {
         }),
       );
       expect(r.status).toBe(502);
-      expect(await r.json()).toMatchObject({ error: "boom" });
+      expect(await r.json()).toEqual({ error: "boom", code: "SEND_FAILED" });
     } finally {
       await close();
     }

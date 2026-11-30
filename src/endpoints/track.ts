@@ -1,12 +1,12 @@
 import { createAuthEndpoint, sessionMiddleware } from "better-auth/api";
 import { track } from "../activity";
 import { NAME_RE, ValidationError } from "../define";
-import { backfill, createStore } from "../store";
+import { backfill, createStore, type Owner } from "../store";
 import type { NudgeOptions } from "../types";
 import { refuse } from "./shared";
 
 // zod is Better Auth's own dependency and is not resolvable from here, so bodies are checked by hand.
-const bad = (error: string) => refuse("BAD_REQUEST", error);
+const bad = (error: string) => refuse("INVALID_INPUT", error);
 const obj = (v: unknown, name: string): Record<string, unknown> | undefined => {
   if (v === undefined || v === null) return undefined;
   if (typeof v !== "object" || Array.isArray(v)) throw bad(`${name} must be an object`);
@@ -25,7 +25,7 @@ const need = (v: unknown, name: string): string => {
 
 // Events the plugin records itself; a browser must not be able to forge them.
 const MAX_CLIENT_DATA = 4096;
-const OWN_EVENTS = new Set(["login", "email_verified"]);
+const OWN_EVENTS = new Set(["login", "email_verified", "member.invited", "member.added", "member.removed"]);
 
 /**
  * Wraps a track or backfill call so a refused input becomes a 400. Anything else (a database error) goes on as a
@@ -51,14 +51,26 @@ export function trackEndpoints(options: NudgeOptions) {
     nudgeTrack: createAuthEndpoint.serverOnly(
       {
         method: "POST",
-        metadata: { $Infer: { body: {} as { userId: string; event: string; data?: Record<string, unknown> } } },
+        metadata: {
+          $Infer: {
+            body: {} as ({ userId: string; organizationId?: never } | { organizationId: string; userId?: never }) & {
+              event: string;
+              data?: Record<string, unknown>;
+            },
+          },
+        },
       },
       async (ctx) => {
         const body = (ctx.body ?? {}) as Record<string, unknown>;
-        const userId = need(body.userId, "userId");
+        if ((body.userId === undefined) === (body.organizationId === undefined))
+          throw bad("exactly one of userId or organizationId is required");
+        const owner: Owner =
+          body.userId === undefined
+            ? { organizationId: need(body.organizationId, "organizationId") }
+            : need(body.userId, "userId");
         const event = need(body.event, "event");
         const data = obj(body.data, "data");
-        await refuse400(() => track(createStore(ctx.context.adapter), userId, event, data));
+        await refuse400(() => track(createStore(ctx.context.adapter), owner, event, data));
         return { ok: true as const };
       },
     ),
@@ -68,19 +80,39 @@ export function trackEndpoints(options: NudgeOptions) {
       {
         method: "POST",
         use: [sessionMiddleware],
-        metadata: { $Infer: { body: {} as { event: string; data?: Record<string, unknown> } } },
+        metadata: {
+          $Infer: { body: {} as { event: string; organizationId?: string; data?: Record<string, unknown> } },
+        },
       },
       async (ctx) => {
         const body = (ctx.body ?? {}) as Record<string, unknown>;
         const event = need(body.event, "event");
         if (OWN_EVENTS.has(event)) throw bad(`${event} is recorded by the server`);
         if (!NAME_RE.test(event)) throw bad(`invalid event name: ${event}`);
-        if (!clientEvents.has(event)) throw refuse("FORBIDDEN", "event not allowed from the client");
+        if (!clientEvents.has(event)) throw refuse("EVENT_NOT_ALLOWED");
         const data = obj(body.data, "data");
         if (data && new TextEncoder().encode(JSON.stringify(data)).length > MAX_CLIENT_DATA) {
-          throw bad("data too large (max 4 KB)");
+          throw refuse("DATA_TOO_LARGE");
         }
-        await refuse400(() => track(createStore(ctx.context.adapter), ctx.context.session.user.id, event, data));
+        const userId = ctx.context.session.user.id;
+        let owner: Owner = userId;
+        if (body.organizationId !== undefined) {
+          const organizationId = need(body.organizationId, "organizationId");
+          // Only a member may record an event for an organization (and only with the organization plugin installed).
+          const plugin = ctx.context.options.plugins?.some((p) => p.id === "organization");
+          const member =
+            plugin &&
+            (await ctx.context.adapter.findOne({
+              model: "member",
+              where: [
+                { field: "organizationId", value: organizationId },
+                { field: "userId", value: userId },
+              ],
+            }));
+          if (!member) throw refuse("NOT_A_MEMBER");
+          owner = { organizationId };
+        }
+        await refuse400(() => track(createStore(ctx.context.adapter), owner, event, data));
         return { ok: true as const };
       },
     ),
