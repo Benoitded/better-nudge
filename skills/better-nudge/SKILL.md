@@ -18,7 +18,7 @@ The full docs ship with the package: read `node_modules/better-nudge/docs/` for 
 5. If a sequence starts on `signup`, index `user.createdAt` yourself (the plugin never touches Better Auth's tables).
 6. Schedule `GET /api/auth/nudge/run` every 5 to 15 minutes with `Authorization: Bearer <cronSecret>` (Vercel Schedules send it by themselves), or call `auth.api.nudgeRun()` from your own scheduler.
 7. Add `nudgeClient()` from `better-nudge/client` to `createAuthClient`, and mount `<NudgeAdmin client={authClient} />` from `better-nudge/react` (with `better-nudge/react/styles.css`) behind the app's admin guard.
-8. Every sequence starts in `dry_run`. Read the plan and the previews in the admin, then switch each sequence to live there.
+8. A sequence starts in `dry_run` unless its code sets `mode` or the admin saved one (the admin's wins). Keep that default, read the plan and the previews in the admin, then switch each sequence to live there.
 9. Record what people do: `auth.api.nudgeTrack({ body: { userId, event } })` on the server, or `authClient.nudge.track({ event })` in the browser for events listed in `clientEvents`.
 
 ## `start` or `candidates`

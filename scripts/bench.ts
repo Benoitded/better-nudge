@@ -161,6 +161,7 @@ async function child(users: number, userIndex: boolean): Promise<Result> {
   const options: Options = {
     secret: "bench-secret-bench-secret-bench-secret",
     from: "bench@example.com",
+    canReceive: () => true,
     send: async () => ({ id: "x" }),
     maxPerRun: 10_000_000,
     dailyBudget: 10,

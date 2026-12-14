@@ -20,7 +20,7 @@ npx auth@latest migrate    # or applies it directly (Kysely adapter)
 
 The CLI loads your auth config, so it may connect to the database your environment points to: run it with a local or empty database URL. Without the CLI, take the tables from `nudgeSchema` (exported from `better-nudge`) and keep every unique index.
 
-Do not use the old `@better-auth/cli` (1.4): it drops the plugin's indexes, and the no-duplicate guarantee relies on the unique keys. If the unique index on `nudgeSend.key` is missing, the run notices the twin row after its claim, sends neither email and logs an error. If the one on `nudgeSetting.sequence` is missing, the run lock is not exclusive: two overlapping runs may both evaluate, and the daily budget is no longer guaranteed.
+Do not use the old `@better-auth/cli` (1.4): it drops the plugin's indexes, and the no-duplicate guarantee relies on the unique keys. If the unique index on `nudgeSend.key` is missing, a claim that finds a twin row is not sent and logs an error: at most one of the two emails goes out, and it can be none. If the one on `nudgeSetting.sequence` is missing, the run lock is not exclusive: two overlapping runs may both evaluate, and the daily budget is no longer guaranteed.
 
 ## Index `user.createdAt`
 

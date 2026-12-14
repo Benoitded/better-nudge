@@ -303,7 +303,8 @@ describe("runNudges", () => {
       await new Promise((r) => setTimeout(r, 150));
       return { subject: "Hello", text: "Body" };
     };
-    const lost: Store = { ...store, refreshLock: async () => false };
+    // The lock is lost only after the first email: a heartbeat before it (slow database reads) still holds it.
+    const lost: Store = { ...store, refreshLock: async () => send.mock.calls.length === 0 };
     const report = await run(
       [seqFor("run-lock-lost", [a, b], { template: slow, category: "transactional" })],
       send,
@@ -556,6 +557,16 @@ describe("runNudges", () => {
     expect(await store.findSend(key)).toMatchObject({ status: "claimed" });
   });
 
+  it("a send that rejects at once when aborted is still a timeout, never retried", async () => {
+    const id = await makeUser();
+    const send = vi.fn<Send>(
+      (_email, { signal }) =>
+        new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted by the sender")))),
+    );
+    await run([seqFor("run-abort-race", [id])], send, { sendTimeoutMs: 50 });
+    expect(await store.findSend(liveKey("run-abort-race", id))).toMatchObject({ status: "failed", retryable: false });
+  });
+
   it("a template that never resolves fails with template timed out, not retryable", async () => {
     const id = await makeUser();
     const send = okSend();
@@ -653,6 +664,22 @@ describe("runNudges", () => {
     );
   });
 
+  it("a row without a ref is held back by a row of the same person with a ref in the same chunk", async () => {
+    const id = await makeUser();
+    const send = okSend();
+    const seq = sequence("run-mixed-ref", {
+      candidates: async () => [
+        { userId: id, anchor: ANCHOR, ref: "inv-a" },
+        { userId: id, anchor: new Date(ANCHOR.getTime() + HOUR) },
+      ],
+      steps: [step("4d", { id: "4d", template: tpl, category: "transactional" })],
+      mode: "live",
+    });
+    const report = await run([seq], send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report.perSequence["run-mixed-ref"].skipped).toEqual({ already_sent: 1 });
+  });
+
   it("candidates(): a ref that is not a non-empty string is skipped error", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -662,13 +689,15 @@ describe("runNudges", () => {
         candidates: async () => [
           { userId: id, anchor: ANCHOR, ref: "" },
           { userId: id, anchor: ANCHOR, ref: "x".repeat(129) },
+          // Not a valid HTTP header value: providers send the key as Idempotency-Key.
+          { userId: id, anchor: ANCHOR, ref: "facture-€" },
         ],
         steps: [step("5d", { id: "5d", template: tpl })],
         mode: "live",
       });
       const report = await run([seq], send);
       expect(send).not.toHaveBeenCalled();
-      expect(report.perSequence["run-bad-ref"].skipped).toEqual({ error: 2 });
+      expect(report.perSequence["run-bad-ref"].skipped).toEqual({ error: 3 });
     } finally {
       warn.mockRestore();
     }

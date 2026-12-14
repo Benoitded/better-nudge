@@ -89,6 +89,7 @@ const messageId = () => {
 const options = (locale: "en" | "fr"): NudgeOptions => ({
   secret: SECRET,
   from: "Acme <hello@acme.example>",
+  canReceive: () => true,
   clientEvents: ["search", "first_search"],
   unsubscribe: { locale },
   send: async ({ to }) => {

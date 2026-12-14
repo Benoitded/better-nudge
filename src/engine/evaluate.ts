@@ -34,8 +34,9 @@ export interface Evaluated {
 }
 
 const PAGE = 500;
-/** The longest ref a candidates() row may give: it is part of the send key. */
+/** A ref is part of the send key, which providers send as an HTTP header: printable ASCII, 1 to 128 characters. */
 const MAX_REF = 128;
+const REF_RE = new RegExp(`^[\\x21-\\x7e]{1,${MAX_REF}}$`);
 const DAY_MS = 86_400_000;
 const UNSTABLE_MS = 1000;
 
@@ -163,7 +164,7 @@ async function* candidatesOf(
       // An organization row names its organization; its recipients are filled in later, by expand.
       const id = org ? c.organizationId : c.userId;
       const ref = c.ref;
-      const validRef = ref === undefined || (typeof ref === "string" && ref !== "" && ref.length <= MAX_REF);
+      const validRef = ref === undefined || (typeof ref === "string" && REF_RE.test(ref));
       const valid = typeof id === "string" && id !== "" && anchor && !Number.isNaN(anchor.getTime()) && validRef;
       const data = (c.data as Record<string, unknown> | undefined) ?? {};
       if (!valid) return { userId: String(org ? "" : c.userId), anchor: now, data: {}, invalid: true };
@@ -259,8 +260,10 @@ interface Batch {
   activity: Map<string, Activity>;
   /** Marketing emails sent to each user in the last 24h, plus the ones this chunk lets through (live). */
   budget: Map<string, number>;
-  /** `step:organization:user` of the rows this chunk lets through: their send is created after their anchor. */
+  /** `step:organization:user:ref` of the rows this chunk lets through: their send is created after their anchor. */
   passed: Set<string>;
+  /** `step:organization:user` of the same rows: a row without a ref counts every send of the person, as across runs. */
+  passedAny: Set<string>;
 }
 
 /** What the rows that pass their checks read again right before they are sent. */
@@ -318,7 +321,7 @@ async function readBatch(
   ]);
   const since = new Map<string, SendRow[]>();
   for (const s of sends) since.set(s.userId, [...(since.get(s.userId) ?? []), s]);
-  return { users, scopes, since, activity, budget, passed: new Set() };
+  return { users, scopes, since, activity, budget, passed: new Set(), passedAny: new Set() };
 }
 
 /**
@@ -390,7 +393,8 @@ async function check(
 ): Promise<Checked> {
   const step = seq.steps[stepIndex];
   // Catches an anchor that candidates() derives from now, which changes the key on every run.
-  const sentKey = `${step.id}:${c.organizationId ?? ""}:${c.userId}:${c.ref ?? ""}`;
+  const anyKey = `${step.id}:${c.organizationId ?? ""}:${c.userId}`;
+  const sentKey = `${anyKey}:${c.ref ?? ""}`;
   const sentSince = (batch.since.get(c.userId) ?? []).some(
     (s) =>
       s.step === step.id &&
@@ -399,7 +403,8 @@ async function check(
       (c.ref === undefined || s.ref === c.ref) &&
       new Date(s.createdAt).getTime() > c.anchor.getTime(),
   );
-  if (sentSince || batch.passed.has(sentKey)) return { skip: "already_sent", user: null };
+  const passedHere = c.ref === undefined ? batch.passedAny.has(anyKey) : batch.passed.has(sentKey);
+  if (sentSince || passedHere) return { skip: "already_sent", user: null };
   const user = batch.users.get(c.userId) ?? null;
   const skip = (reason: SkipReason): Checked => ({ skip: reason, user });
   const scopes = batch.scopes.get(c.userId);
@@ -436,6 +441,7 @@ async function check(
   // Counted as if sent, for the rows after it in this chunk: when it is not sent after all, a later row of the same
   // person is held back until the next run, never sent twice or over budget.
   batch.passed.add(sentKey);
+  batch.passedAny.add(anyKey);
   if (marketing && mode === "live") batch.budget.set(c.userId, budget + 1);
   return { skip: null, user };
 }
@@ -627,7 +633,7 @@ export async function* evaluate(store: Store, opts: Resolved, seq: SequenceDef, 
       if (r.invalid) {
         once(
           "warn",
-          `candidates() returned an invalid row (userId must be a string, anchor a valid date, ref a string of 1 to ${MAX_REF} characters)`,
+          `candidates() returned an invalid row (userId must be a string, anchor a valid date, ref 1 to ${MAX_REF} printable ASCII characters)`,
         );
         return { skip: "error", user: null };
       }

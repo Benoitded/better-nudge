@@ -50,7 +50,7 @@ export function resendWebhook(
     if (reason) {
       const to: unknown = event.data?.to;
       for (const email of Array.isArray(to) ? to : [to]) {
-        if (typeof email === "string") await auth.api.nudgeSuppress({ body: { email, reason } });
+        if (typeof email === "string" && email !== "") await auth.api.nudgeSuppress({ body: { email, reason } });
       }
     }
     return Response.json({ ok: true });

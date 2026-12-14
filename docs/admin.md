@@ -89,17 +89,41 @@ Three levels, from no work to full control ([`examples/readme/custom-ui.tsx`](ht
 
 ```tsx
 import { useNudgePreferences } from "better-nudge/react";
+import { useState } from "react";
 
 export function MyPreferences({ token }: { token?: string }) {
   const { data, error, loading, update, updating } = useNudgePreferences(authClient, { token });
+  const [refused, setRefused] = useState<string | null>(null);
   if (loading) return <p>Loading…</p>;
-  if (error) return <p role="alert">{error.message}</p>;
-  return data?.sequences.map((s) => (
-    <label key={s.id}>
-      <input type="checkbox" checked={s.subscribed} disabled={updating} onChange={(e) => update(s.id, e.target.checked)} />
-      {s.label}
-    </label>
-  ));
+  if (error || !data) return <p role="alert">{error?.message}</p>;
+  // update rolls back and rejects when the server refuses (a link token can only turn lists off).
+  const set = (scope: string, on: boolean) => update(scope, on).catch((e: Error) => setRefused(e.message));
+  return (
+    <>
+      <label>
+        <input
+          type="checkbox"
+          checked={data.all}
+          disabled={updating || (!data.all && !data.canResubscribe)}
+          onChange={(e) => set("all", e.target.checked)}
+        />
+        All emails
+      </label>
+      {data.sequences.map((s) => (
+        <label key={s.id}>
+          {/* With "all" off nothing marketing is sent, whatever the list's own switch says. */}
+          <input
+            type="checkbox"
+            checked={data.all && s.subscribed}
+            disabled={updating || !data.all || (!s.subscribed && !data.canResubscribe)}
+            onChange={(e) => set(s.id, e.target.checked)}
+          />
+          {s.label}
+        </label>
+      ))}
+      {refused && <p role="alert">{refused}</p>}
+    </>
+  );
 }
 ```
 

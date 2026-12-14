@@ -91,7 +91,9 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
     );
   } catch (err) {
     // After a timeout the email may have left, so it is never retried; nor is an error the sender marked retryable false.
-    const retryable = !(err instanceof TimeoutError) && (err as { retryable?: unknown } | null)?.retryable !== false;
+    // An aborted send is a timeout whatever error it threw.
+    const timedOut = err instanceof TimeoutError || sending.signal.aborted;
+    const retryable = !timedOut && (err as { retryable?: unknown } | null)?.retryable !== false;
     return fail(err, retryable, email.subject);
   }
   // Outside the try: a failure to record a send that left must never make it retryable.

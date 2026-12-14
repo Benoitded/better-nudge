@@ -12,7 +12,7 @@ As soon as one step is `marketing`, `nudge()` needs `canReceive`: your rule for 
 canReceive: async (user, { category }) => category === "transactional" || (await consent.has(user.id, "marketing")),
 ```
 
-When marketing to your own customers is lawful without prior consent (in the EU, the "soft opt-in": an existing customer, similar products, a way to object at every email), state it once:
+When marketing to your own customers is lawful without prior consent (in the EU, the "soft opt-in": an existing customer, similar products, a way to object at every email), state it once. A new signup who has bought nothing is not an existing customer: a sequence that starts on `signup` needs a consent rule like the one above, not this.
 
 ```ts
 canReceive: () => true,

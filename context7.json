@@ -13,7 +13,7 @@
     "Index user.createdAt yourself when a sequence starts on signup; the plugin never touches Better Auth's tables.",
     "Create the tables with npx auth@latest generate or migrate (Better Auth 1.7+), never the old @better-auth/cli.",
     "Escape every value put into template html with escapeHtml.",
-    "Sequences start in dry_run: read the admin's plan before switching one to live.",
+    "Sequences start in dry_run unless the code sets mode or the admin saved one: keep the default and read the admin's plan before switching to live.",
     "Errors from the routes are { message, code }; branch on code, never on message."
   ]
 }

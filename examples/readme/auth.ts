@@ -23,8 +23,8 @@ export const auth = betterAuth({
       cronSecret: process.env.CRON_SECRET!, // 16 characters at least
       from: "Acme <hello@acme.com>",
       send: resend({ apiKey: process.env.RESEND_API_KEY! }),
-      // Who may get marketing emails: your consent rule, or () => true (soft opt-in on your own customers).
-      canReceive: () => true,
+      // Who may get marketing emails: here a consent box your signup form stores on the user (docs/gdpr.md).
+      canReceive: (user) => user.marketingConsent === true,
       // The events the browser may record with authClient.nudge.track (default: none).
       clientEvents: ["search", "first_search"],
       sequences: [

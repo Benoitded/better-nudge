@@ -34,5 +34,5 @@ The senders of `better-nudge/providers` and the Resend bounce webhook. A sender 
 
 - the request it builds (URL, headers, the idempotency key, the mapped fields) and the id it returns;
 - a 4xx stays retryable, a 5xx and a network error follow the table above;
-- an unreadable body after a 2xx does not throw;
+- a 2xx whose body is not JSON does not throw (a body that cannot be read at all follows the table above);
 - the abort signal reaches `fetch` (the "each fetch provider passes the abort signal" test lists them).
