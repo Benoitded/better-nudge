@@ -17,7 +17,10 @@
     "email",
     "reminders",
     "lifecycle",
-    "drip"
+    "drip",
+    "better-auth-plugin",
+    "plugin",
+    "typescript"
   ],
   "sideEffects": [
     "**/*.css"
@@ -32,6 +35,7 @@
   },
   "files": [
     "dist",
+    "docs/*.md",
     "CHANGELOG.md"
   ],
   "exports": {
@@ -69,6 +73,7 @@
     "bench": "node scripts/bench.ts"
   },
   "peerDependencies": {
+    "@better-auth/core": ">=1.7.0 <2",
     "better-auth": ">=1.7.0 <2",
     "react": ">=18"
   },
@@ -79,6 +84,7 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
+    "@better-auth/core": "1.7.7",
     "@biomejs/biome": "^2.6.9",
     "@electric-sql/pglite": "^0.5.17",
     "@prisma/adapter-libsql": "7.10.1",

@@ -17,6 +17,7 @@ const sent: OutgoingEmail[] = [];
 const options: NudgeOptions = {
   secret,
   from: "from@example.com",
+  canReceive: () => true,
   send: async (e) => {
     sent.push(e);
     return { id: "p1" };
@@ -141,6 +142,17 @@ describe("nudge options", () => {
     }
     expect(() => nudge({ ...options, clientEvents: ["Bad Name"] })).toThrow("invalid event name: Bad Name");
   });
+
+  it("refuses marketing steps without canReceive, and needs none for transactional ones", async () => {
+    const { nudge } = await import("../src/plugin");
+    const { canReceive: _, ...noConsent } = options;
+    expect(() => nudge(noConsent)).toThrow("marketing steps need canReceive");
+    const receipt = sequence("receipt", {
+      start: on("signup"),
+      steps: [step("1d", { id: "1d", category: "transactional", template: () => ({ subject: "s", text: "t" }) })],
+    });
+    expect(() => nudge({ ...noConsent, sequences: [receipt] })).not.toThrow();
+  });
 });
 
 describe("link secret", () => {
@@ -226,7 +238,7 @@ describe("link secret", () => {
       );
       expect(tracked.status).not.toBe(503);
       const disabled = {
-        error: expect.stringContaining("better-nudge is disabled: set Better Auth's secret"),
+        message: expect.stringContaining("better-nudge is disabled: set Better Auth's secret"),
         code: "NUDGE_DISABLED",
       };
       const cron = await h.auth.handler(
@@ -274,8 +286,9 @@ describe("error codes and rate limits", () => {
     expect(plugin.$ERROR_CODES.USER_NOT_FOUND).toEqual({ code: "USER_NOT_FOUND", message: "user not found" });
     const rule = (path: string) => plugin.rateLimit.find((r) => r.pathMatcher(path));
     expect(rule("/nudge/track")).toMatchObject({ window: 60, max: 60 });
-    expect(rule("/nudge/unsubscribe")).toBeUndefined();
-    expect(rule("/nudge/unsubscribe/choices")).toBeUndefined();
+    // Without a rule, Better Auth's global limit would apply: one-click unsubscribes get a ceiling no one reaches.
+    expect(rule("/nudge/unsubscribe")).toMatchObject({ max: 1_000_000 });
+    expect(rule("/nudge/unsubscribe/choices")).toMatchObject({ max: 1_000_000 });
     expect(rule("/nudge/preferences/update")).toMatchObject({ window: 60, max: 30 });
     expect(rule("/nudge/run")).toBeUndefined();
     expect(Object.keys(NUDGE_ERROR_CODES).every((k) => /^[A-Z_]+$/.test(k))).toBe(true);
@@ -363,7 +376,7 @@ describe("cron route", () => {
     for (const bad of [undefined, `Basic ${cron}`, "Bearer nope", `Bearer ${cron}x`, "Bearer undefined"]) {
       const res = await hit(withCron, bad);
       expect(res.status).toBe(401);
-      expect(await res.json()).toEqual({ error: "unauthorized", code: "UNAUTHORIZED" });
+      expect(await res.json()).toEqual({ message: "unauthorized", code: "UNAUTHORIZED" });
     }
     // The POST has no body and no content-type, like a cron's.
     for (const method of ["GET", "POST"]) {
@@ -377,7 +390,7 @@ describe("cron route", () => {
   it("is disabled without cronSecret, even with the main secret", async () => {
     const r = await hit(ctx, `Bearer ${secret}`);
     expect(r.status).toBe(401);
-    expect(await r.json()).toEqual({ error: "cron route disabled: set cronSecret", code: "CRON_DISABLED" });
+    expect(await r.json()).toEqual({ message: "cron route disabled: set cronSecret", code: "CRON_DISABLED" });
   });
 
   it("nudgeRun runs from the server without a header", async () => {
@@ -406,7 +419,7 @@ describe("admin routes", () => {
       expect((await hit(new Headers(), r)).status, `${r[1]} anonymous`).toBe(401);
       const res = await hit(userH, r);
       expect(res.status, `${r[1]} user`).toBe(403);
-      expect(await res.json()).toEqual({ error: "forbidden", code: "FORBIDDEN" });
+      expect(await res.json()).toEqual({ message: "forbidden", code: "FORBIDDEN" });
       expect((await hit(adminH, r)).status, `${r[1]} admin`).toBe(200);
     }
   });
@@ -438,7 +451,7 @@ describe("admin routes", () => {
     expect((await post("/nudge/admin/mode", adminH, { sequence: "welcome", mode: "on" })).status).toBe(400);
     const unknown = await post("/nudge/admin/mode", adminH, { sequence: "nope", mode: "off" });
     expect(unknown.status).toBe(404);
-    expect(await unknown.json()).toEqual({ error: "unknown sequence", code: "UNKNOWN_SEQUENCE" });
+    expect(await unknown.json()).toEqual({ message: "unknown sequence", code: "UNKNOWN_SEQUENCE" });
     await ctx.auth.api.nudgeAdminSetMode({ headers: adminH, body: { sequence: "welcome", mode: "dry_run" } });
   });
 
@@ -747,7 +760,7 @@ describe("admin routes", () => {
         }),
       );
       expect(r.status).toBe(502);
-      expect(await r.json()).toEqual({ error: "boom", code: "SEND_FAILED" });
+      expect(await r.json()).toEqual({ message: "boom", code: "SEND_FAILED" });
     } finally {
       await close();
     }

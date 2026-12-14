@@ -30,6 +30,8 @@ export const nudgeSchema = {
       { fields: ["event", "firstAt"] },
       // The organization delete hook and organization sequences read activity by organization.
       { fields: ["organizationId"] },
+      // A person's activity: the export, the admin's People tab and the account deletion cascade.
+      { fields: ["userId"] },
     ],
   },
   nudgeSend: {
@@ -38,6 +40,8 @@ export const nudgeSchema = {
       userId: userRef,
       /** Set for an organization sequence: the organization the email was about. */
       organizationId: { type: "string", required: false },
+      /** The object the email was about, when candidates() gave a ref. */
+      ref: { type: "string", required: false },
       sequence: { type: "string", required: true },
       step: { type: "string", required: true },
       anchor: { type: "date", required: true },
@@ -80,6 +84,7 @@ export const nudgeSchema = {
       reason: { type: "string", required: false },
       createdAt: { type: "date", required: true },
     },
-    indexes: [uniqueKey],
+    // Each chunk of a run reads the unsubscribes of its people by userId.
+    indexes: [uniqueKey, { fields: ["userId"] }],
   },
 } satisfies BetterAuthPluginDBSchema;

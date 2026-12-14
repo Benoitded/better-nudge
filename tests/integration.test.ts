@@ -23,6 +23,7 @@ beforeAll(async () => {
     {
       secret,
       from: "from@example.com",
+      canReceive: () => true,
       send,
       sequences: [
         sequence("welcome", {

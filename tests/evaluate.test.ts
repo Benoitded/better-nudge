@@ -24,6 +24,7 @@ const base: NudgeOptions = {
   secret: "test-nudge-secret-test-nudge-secret",
   from: "test@example.com",
   send: async () => {},
+  canReceive: () => true,
   sequences: [welcome],
 };
 const h = await makeAuth(base, { user: { additionalFields: { banned: { type: "boolean", required: false } } } });
@@ -263,7 +264,7 @@ describe("evaluate and planNudges", () => {
       ]);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith(
-        "[better-nudge] sequence custom-rows: candidates() returned an invalid row (userId must be a string, anchor a valid date)",
+        "[better-nudge] sequence custom-rows: candidates() returned an invalid row (userId must be a string, anchor a valid date, ref a string of 1 to 128 characters)",
       );
     } finally {
       warn.mockRestore();

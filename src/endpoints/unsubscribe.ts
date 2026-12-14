@@ -111,7 +111,9 @@ export function unsubscribeEndpoints(options: NudgeOptions) {
         const boxes = listed
           .map((s) => {
             const on = !scopes.has(s.id);
-            return `<label><input type="checkbox" name="keep:${esc(s.id)}" value="1"${on ? " checked" : " disabled"}><span>${esc(s.label ?? s.id)}${s.description ? `<small>${esc(s.description)}</small>` : ""}${on ? "" : `<small>${esc(tx.off)}</small>`}</span></label>`;
+            // `shown:` names the lists this page offered: the form never touches one it did not show.
+            const shown = on ? `<input type="hidden" name="shown:${esc(s.id)}" value="1">` : "";
+            return `${shown}<label><input type="checkbox" name="keep:${esc(s.id)}" value="1"${on ? " checked" : " disabled"}><span>${esc(s.label ?? s.id)}${s.description ? `<small>${esc(s.description)}</small>` : ""}${on ? "" : `<small>${esc(tx.off)}</small>`}</span></label>`;
           })
           .join("");
         const choices = `<hr><h2>${esc(tx.choose)}</h2><form method="POST" action="${esc(`unsubscribe/choices${action}`)}">${boxes}<button type="submit">${esc(tx.save)}</button></form>`;
@@ -149,7 +151,8 @@ export function unsubscribeEndpoints(options: NudgeOptions) {
       },
     ),
 
-    // The page's per-sequence form: every listed sequence whose box is not posted checked gets turned off.
+    // The page's per-sequence form: every sequence the page showed whose box is not posted checked gets turned off.
+    // A sequence deployed or switched on after the page loaded was not shown, so it is left alone.
     nudgeUnsubscribeChoices: createAuthEndpoint(
       "/nudge/unsubscribe/choices",
       {
@@ -171,7 +174,8 @@ export function unsubscribeEndpoints(options: NudgeOptions) {
         // With "all" off, per-sequence rows would change nothing now and silently stay after a resubscribe.
         if (scopes.has("all")) return page(200, tx.done);
         for (const s of listedSequences(options, await store.getModes()))
-          if (body[`keep:${s.id}`] === undefined) await store.unsubscribe(token.userId, s.id, "user");
+          if (body[`shown:${s.id}`] !== undefined && body[`keep:${s.id}`] === undefined)
+            await store.unsubscribe(token.userId, s.id, "user");
         return page(200, tx.saved);
       },
     ),

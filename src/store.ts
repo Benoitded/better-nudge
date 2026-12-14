@@ -21,6 +21,8 @@ export interface SendRow {
   userId: string;
   /** Set for an organization sequence. */
   organizationId?: string | null;
+  /** The candidates() row's ref, when it gave one. */
+  ref?: string | null;
   sequence: string;
   /** The step id. */
   step: string;
@@ -455,12 +457,14 @@ export function createStore(adapter: DBAdapter) {
     },
 
     /** The lock holder's heartbeat: moves updatedAt, only if this run still holds the lock. */
-    async refreshLock(runId: string, at: Date): Promise<void> {
-      await adapter.updateMany({
+    /** Moves the lock's clock; false when another run took the lock over (this one went stale). */
+    async refreshLock(runId: string, at: Date): Promise<boolean> {
+      const held = await adapter.updateMany({
         model: "nudgeSetting",
         where: [eq("sequence", LOCK), eq("updatedBy", runId)],
         update: { updatedAt: at },
       });
+      return held > 0;
     },
 
     /** Frees the run lock, only if this run still holds it. */
@@ -473,6 +477,18 @@ export function createStore(adapter: DBAdapter) {
       return adapter.count({
         model: "nudgeSend",
         where: [eq("status", "claimed"), { field: "createdAt", operator: "lt", value: before }],
+      });
+    },
+
+    /** Clears the `lastData` of activity last seen before a date (retention). */
+    clearActivityData(before: Date): Promise<number> {
+      return adapter.updateMany({
+        model: "nudgeActivity",
+        where: [
+          { field: "lastAt", operator: "lt", value: before },
+          { field: "lastData", operator: "ne", value: null },
+        ],
+        update: { lastData: null },
       });
     },
 

@@ -82,18 +82,32 @@ export interface Candidate {
   userId: string;
   /** Set for an organization sequence. */
   organizationId?: string;
+  /** The object the email is about, from candidates() (see CandidateInput). */
+  ref?: string;
   anchor: Date;
   data?: Record<string, unknown>;
 }
 /** A row returned by `candidates` in a person sequence. */
 export interface CandidateInput {
   userId: string;
+  /**
+   * The object the email is about (an invoice, a cart), when one person may have several at once: each ref gets its
+   * own emails. Part of the send key, so keep it stable. Without it, a step sent to the person after this anchor
+   * counts for every row of theirs.
+   */
+  ref?: string;
   anchor: Date | string | number;
   data?: Record<string, unknown>;
 }
 /** A row returned by `candidates` in an organization sequence: the recipients come from `recipients`. */
 export interface OrganizationCandidateInput {
   organizationId: string;
+  /**
+   * The object the email is about (an invoice, a cart), when one person may have several at once: each ref gets its
+   * own emails. Part of the send key, so keep it stable. Without it, a step sent to the person after this anchor
+   * counts for every row of theirs.
+   */
+  ref?: string;
   anchor: Date | string | number;
   data?: Record<string, unknown>;
 }
@@ -204,10 +218,12 @@ export interface NudgeOptions {
   /** Past this many milliseconds a run starts no new candidate and reports `stoppedBy: "deadline"` (default 240000). */
   maxRunMs?: number;
   /**
-   * How long send rows are kept: older ones are deleted at the end of each run. Must be at least the longest step
-   * delay plus grace plus one day, or a key that still guards against a resend would go.
+   * How long send rows, and the data of activity rows (`lastData`), are kept: at the end of each run, older send rows
+   * are deleted and the `lastData` of activity not seen since is cleared. Must be at least the longest step delay
+   * plus grace plus one day, or a key that still guards against a resend would go. Default: 365 days, or that minimum
+   * when it is longer. `false` keeps everything until the account is deleted.
    */
-  retention?: Duration;
+  retention?: Duration | false;
   sendTimeoutMs?: number;
   /** Time limit of the project's callbacks: templates, stop functions, stillEligible, candidates() (default 30000). */
   callbackTimeoutMs?: number;
@@ -254,7 +270,8 @@ export interface RunReport {
   locked?: true;
   /** True when the run stopped early, see stoppedBy. */
   tripped: boolean;
-  stoppedBy?: "deadline" | "maxPerRun";
+  /** `lockLost`: another run took the lock over after this one stopped refreshing it (slow callbacks). */
+  stoppedBy?: "deadline" | "maxPerRun" | "lockLost";
   perSequence: Record<string, SequenceReport>;
   /** Claimed rows left by a run that died mid-send: never resent, shown in the admin. Undefined when the run was
    * locked or the count failed. */

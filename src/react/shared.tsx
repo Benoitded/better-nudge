@@ -224,7 +224,7 @@ export async function unwrap<T>(call: Result<T>): Promise<T> {
   const { data, error } = await call;
   if (error || data === null)
     throw new NudgeClientError(
-      error?.message || error?.error || `Request failed (${error?.status ?? "no data"})`,
+      error?.message || `Request failed (${error?.status ?? "no data"})`,
       error?.code,
       error?.status,
     );

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "better-nudge",
+  "description": "Reminder emails for Better Auth: sequences written in code, reconciled on each cron run against your own database, sent once, with unsubscribe, preferences, GDPR tools and a React admin.",
+  "folders": ["docs", "examples"],
+  "excludeFolders": ["src", "tests", "scripts", "dist", "docs/images"],
+  "excludeFiles": ["CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md"],
+  "rules": [
+    "Give every step an explicit id that never changes: renaming a step or sequence id resends it to everyone still in grace.",
+    "Anchors returned by candidates() must be stable from run to run, never new Date().",
+    "When one person may have several objects at once (two invoices), give each candidates() row a ref.",
+    "Marketing steps need canReceive in nudge() options; pass () => true only when sending without prior consent is lawful.",
+    "Index user.createdAt yourself when a sequence starts on signup; the plugin never touches Better Auth's tables.",
+    "Create the tables with npx auth@latest generate or migrate (Better Auth 1.7+), never the old @better-auth/cli.",
+    "Escape every value put into template html with escapeHtml.",
+    "Sequences start in dry_run: read the admin's plan before switching one to live.",
+    "Errors from the routes are { message, code }; branch on code, never on message."
+  ]
+}

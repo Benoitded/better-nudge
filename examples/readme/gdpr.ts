@@ -10,7 +10,7 @@ export const auth = betterAuth({
       secret: process.env.NUDGE_SECRET!,
       from: "Acme <hello@acme.com>",
       send: resend({ apiKey: process.env.RESEND_API_KEY! }),
-      // Keep send rows 90 days: at least the longest step + grace + 1 day, or startup throws.
+      // Keep send rows 90 days (default 365): at least the longest step + grace + 1 day, or startup throws.
       retention: "90d",
       // A global condition. false skips the email ("not_eligible"), a throw skips it ("error").
       canReceive: async (user, { category }) => category === "transactional" || (await consent.has(user.id, "marketing")),

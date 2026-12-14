@@ -1,4 +1,3 @@
-import { parseDuration } from "../duration";
 import { renderTemplate, TimeoutError, withTimeout } from "../render";
 import { type Store, stuckBefore } from "../store";
 import type { NudgeUser, Plan, RunReport, SequenceReport } from "../types";
@@ -27,6 +26,7 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
     key,
     userId: user.id,
     organizationId: candidate.organizationId ?? null,
+    ref: candidate.ref ?? null,
     sequence: seq.id,
     step: step.id,
     anchor: candidate.anchor,
@@ -113,9 +113,10 @@ async function deliver(store: Store, opts: RunOptions, e: Evaluated, now: Date):
  * maxRunMs + 60s is presumed dead and taken over. The run stops with `tripped: true` when a live row would be
  * claimed beyond maxPerRun live claims (dry_run rows send nothing, so they do not count), `stoppedBy: "maxPerRun"`,
  * or when maxRunMs has passed before a row, `stoppedBy: "deadline"`. A sequence that throws is reported with its
- * `error` and the run goes on with the next one. The lock's updatedAt is refreshed before each row, so a long run is
- * never taken for a dead one. At the end, stuck claimed rows are counted and, with `retention`, older send rows
- * deleted; a count that fails is left undefined in the report.
+ * `error` and the run goes on with the next one. The lock's updatedAt is refreshed on a heartbeat, so a long run is
+ * never taken for a dead one, and a run whose lock was taken over stops with `stoppedBy: "lockLost"`. At the end,
+ * stuck claimed rows are counted and, unless `retention` is false, send rows older than it are deleted and the
+ * `lastData` of activity not seen since is cleared; a count that fails is left undefined in the report.
  * @param store - The store.
  * @param opts - The resolved options and Better Auth's basePath.
  * @param now - The run time (default: now, optional).
@@ -165,10 +166,17 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
           }
           if (elapsed - lastBeat >= beatEvery) {
             lastBeat = elapsed;
+            let held = true;
             try {
-              await store.refreshLock(runId, new Date(now.getTime() + elapsed));
+              held = await store.refreshLock(runId, new Date(now.getTime() + elapsed));
             } catch (err) {
               console.error("[better-nudge] lock heartbeat failed", err);
+            }
+            // Another run took the lock over after this one went stale: two runs must never send side by side.
+            if (!held) {
+              console.error("[better-nudge] the run lock was taken over by another run: this run stops");
+              stop("lockLost");
+              break run;
             }
           }
           if (e.skip) {
@@ -209,8 +217,11 @@ export async function runNudges(store: Store, opts: RunOptions, now = new Date()
       console.error(`[better-nudge] counting stuck rows failed: ${errorText(err)}`);
     }
     try {
-      const { retention } = opts;
-      report.purged = retention ? await store.purgeSends(new Date(now.getTime() - parseDuration(retention))) : 0;
+      const cutoff = opts.retentionMs === null ? null : new Date(now.getTime() - opts.retentionMs);
+      report.purged = cutoff ? await store.purgeSends(cutoff) : 0;
+      // An event not seen since the cutoff can no longer start or stop anything: its data goes, its dates stay
+      // (deleting the row would make a later occurrence count as a first one).
+      if (cutoff) await store.clearActivityData(cutoff);
     } catch (err) {
       console.error(`[better-nudge] retention purge failed: ${errorText(err)}`);
     }

@@ -183,11 +183,31 @@ export function validateSendWindow(options: Pick<NudgeOptions, "sendWindow" | "g
  * in whole days.
  */
 export function validateRetention(options: Pick<NudgeOptions, "retention" | "grace" | "sequences">): void {
-  if (options.retention === undefined) return;
-  const longest = Math.max(0, ...options.sequences.flatMap((s) => s.steps.map((st) => st.afterMs)));
-  const min = longest + parseDuration(options.grace ?? "48h") + DAY_MS;
+  if (options.retention === undefined || options.retention === false) return;
+  const min = minRetentionMs(options);
   if (parseDuration(options.retention) < min)
     throw new ValidationError(`retention must be at least ${Math.ceil(min / DAY_MS)}d`);
+}
+
+/**
+ * The shortest retention that keeps every key still guarding against a resend.
+ * @param options - The nudge options (grace default 48h, sequences).
+ * @returns The longest step delay plus grace plus one day, in milliseconds.
+ */
+const minRetentionMs = (options: Pick<NudgeOptions, "grace" | "sequences">) =>
+  Math.max(0, ...options.sequences.flatMap((s) => s.steps.map((st) => st.afterMs))) +
+  parseDuration(options.grace ?? "48h") +
+  DAY_MS;
+
+/**
+ * The retention a run applies.
+ * @param options - The nudge options (retention, grace, sequences).
+ * @returns The retention in milliseconds (365 days, or the minimum when longer, by default), or null for `false`.
+ */
+export function retentionMs(options: Pick<NudgeOptions, "retention" | "grace" | "sequences">): number | null {
+  if (options.retention === false) return null;
+  if (options.retention !== undefined) return parseDuration(options.retention);
+  return Math.max(365 * DAY_MS, minRetentionMs(options));
 }
 
 function checkTrigger(t: Trigger, s: SequenceDef): void {

@@ -34,6 +34,7 @@ export function resendWebhook(
     const ok = sigs.split(" ").some((s) => s.startsWith("v1,") && same(s.slice(3), expected));
     if (!ok) return refuse("bad signature", 401);
 
+    // biome-ignore lint/suspicious/noExplicitAny: the webhook body is read field by field with optional chaining
     let event: any;
     try {
       event = JSON.parse(body);

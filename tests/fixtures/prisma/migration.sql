@@ -87,6 +87,7 @@ CREATE TABLE "nudgeSend" (
     "attempts" INTEGER NOT NULL,
     "createdAt" DATETIME NOT NULL,
     "sentAt" DATETIME,
+    "ref" TEXT,
     CONSTRAINT "nudgeSend_userId_fkey" FOREIGN KEY ("userId") REFERENCES "user" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
@@ -170,6 +171,9 @@ CREATE INDEX "nudgeActivity_event_firstAt_idx" ON "nudgeActivity"("event", "firs
 CREATE INDEX "nudgeActivity_organizationId_idx" ON "nudgeActivity"("organizationId");
 
 -- CreateIndex
+CREATE INDEX "nudgeActivity_userId_idx" ON "nudgeActivity"("userId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "nudgeActivity_key_uidx" ON "nudgeActivity"("key");
 
 -- CreateIndex
@@ -189,6 +193,9 @@ CREATE UNIQUE INDEX "nudgeSend_key_uidx" ON "nudgeSend"("key");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "nudgeSetting_sequence_uidx" ON "nudgeSetting"("sequence");
+
+-- CreateIndex
+CREATE INDEX "nudgeUnsubscribe_userId_idx" ON "nudgeUnsubscribe"("userId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "nudgeUnsubscribe_key_uidx" ON "nudgeUnsubscribe"("key");
