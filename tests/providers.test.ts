@@ -249,7 +249,7 @@ describe("resendWebhook", () => {
     expect((await handler(await signed(complaint("a@b.co")))).status).toBe(200);
     expect(suppress).toHaveBeenCalledTimes(1);
     expect(suppress).toHaveBeenCalledWith({ body: { email: "a@b.co", reason: "complaint" } });
-    for (const to of [undefined, null, 42, { email: "x@b.co" }, [7, null]])
+    for (const to of [undefined, null, 42, "", [""], { email: "x@b.co" }, [7, null]])
       expect((await handler(await signed(complaint(to)))).status).toBe(200);
     expect(suppress).toHaveBeenCalledTimes(1);
   });

@@ -14,7 +14,7 @@ smtp(nodemailerTransport); // anything with sendMail(), Nodemailer-shaped
 
 | Provider | Idempotency | Notes |
 |---|---|---|
-| `resend` | `Idempotency-Key` header | every error is retried: Resend dedupes on the key |
+| `resend` | `Idempotency-Key` header | every error is retried: Resend dedupes on the key, but only for 24 hours. Retries come at the next runs, minutes apart; if your runs stop for a day after a network error, a later retry may send again |
 | `postmark` | none | a 4xx is retried, a 5xx or a network error is not (the email may have left); `messageStream` is optional |
 | `cloudflare`, `cloudflareApi` | none: sent as an `X-Nudge-Key` header | `cloudflareApi` retries a 4xx only, the binding never retries. Cloudflare rejects a `List-Unsubscribe` that is not https, so a local `http://` `appUrl` fails; use a tunnel |
 | `smtp` | none: sent as `X-Nudge-Key` | only an SMTP reply (an error with a `responseCode`) is retried. Cannot abort: the send timeout still applies in the engine, the email may still leave |

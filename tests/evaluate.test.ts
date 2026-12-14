@@ -264,7 +264,7 @@ describe("evaluate and planNudges", () => {
       ]);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith(
-        "[better-nudge] sequence custom-rows: candidates() returned an invalid row (userId must be a string, anchor a valid date, ref a string of 1 to 128 characters)",
+        "[better-nudge] sequence custom-rows: candidates() returned an invalid row (userId must be a string, anchor a valid date, ref 1 to 128 printable ASCII characters)",
       );
     } finally {
       warn.mockRestore();

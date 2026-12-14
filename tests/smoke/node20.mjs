@@ -21,6 +21,7 @@ const auth = betterAuth({
     nudge({
       secret: "smoke-nudge-secret-smoke-nudge-secret",
       from: "smoke@example.com",
+      canReceive: () => true,
       send: async (email) => {
         sent.push(email);
         return { id: "smoke" };

@@ -39,8 +39,9 @@ export function withTimeout<T>(p: Promise<T>, ms: number, message: string, contr
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      controller?.abort();
+      // Reject before aborting: a callback that rejects synchronously on abort must not win the race.
       reject(new TimeoutError(message));
+      controller?.abort();
     }, ms);
   });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));

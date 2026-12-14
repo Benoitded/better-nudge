@@ -20,8 +20,8 @@ const createAuth = (env: Env) =>
         cronSecret: env.CRON_SECRET,
         from: "Acme <hello@acme.com>",
         send: cloudflare({ binding: env.EMAIL }),
-        // Who may get marketing emails: your consent rule, or () => true (soft opt-in on your own customers).
-        canReceive: () => true,
+        // Who may get marketing emails: here a consent box your signup form stores on the user (docs/gdpr.md).
+        canReceive: (user) => user.marketingConsent === true,
         sequences: [
           sequence("welcome", {
             start: on("signup"),

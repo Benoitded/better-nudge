@@ -41,5 +41,5 @@ betterAuth({
 - **Templates** get `organization` (`id`, `name`, `slug` and the rest of its row) next to the recipient `user`; stop functions and `stillEligible` get it too. Treat `data` of an organization event as member-written: any member may record it from the browser, and it lands in the emails to owners and admins, so escape it (`escapeHtml`) like the organization's name. The admin previews an organization sequence with a sample organization.
 - **`candidates`** works the same, with rows `{ organizationId, ref?, anchor, data? }`.
 - The admin shows the organization's name under the recipient in the plan and the sent list, and next to each send in the People tab. There is no lookup by organization: look up a recipient.
-- `nudgeBackfill` is per person only; seed an organization's history with `nudgeTrack` and an explicit order of events.
+- `nudgeBackfill` is per person only, and `nudgeTrack` records the time of the call, not the time of the event: an organization's history before the install cannot be backdated. Start organization sequences on events recorded from the install on, or use `candidates` with your own dates.
 - Without the organization plugin, organization sequences turn the plugin off (503 `NUDGE_DISABLED` on runs and links, one error at startup); person sequences need nothing from it.
