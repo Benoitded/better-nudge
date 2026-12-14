@@ -10,6 +10,8 @@ export const auth = betterAuth({
       cronSecret: process.env.CRON_SECRET!, // 16 characters at least, opens /api/auth/nudge/run
       from: "Acme <hello@acme.com>",
       send: resend({ apiKey: process.env.RESEND_API_KEY! }),
+      // Who may get marketing emails: your consent rule, or () => true (soft opt-in on your own customers).
+      canReceive: () => true,
       clientEvents: ["search"], // events the browser may send with authClient.nudge.track
       unsubscribe: { redirectTo: "/unsubscribe" }, // the page in app/unsubscribe/page.tsx
       sequences: [

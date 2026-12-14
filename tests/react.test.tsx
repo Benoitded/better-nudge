@@ -986,7 +986,9 @@ describe("headless hooks", () => {
 
   it("an error carries the server's sentence, code and status", async () => {
     const client = fakeClient({
-      plan: vi.fn(() => Promise.resolve({ data: null, error: { error: "forbidden", code: "FORBIDDEN", status: 403 } })),
+      plan: vi.fn(() =>
+        Promise.resolve({ data: null, error: { message: "forbidden", code: "FORBIDDEN", status: 403 } }),
+      ),
     });
     const { result } = renderHook(() => useNudgePlan(client));
     await waitFor(() => expect(result.current.error).toBeInstanceOf(NudgeClientError));
@@ -1081,7 +1083,7 @@ describe("headless hooks", () => {
     await expect(result.current.suppress()).rejects.toMatchObject({ code: "PERSON_NOT_LOADED" });
 
     await act(async () =>
-      failBob({ data: null, error: { error: "user not found", code: "USER_NOT_FOUND", status: 404 } }),
+      failBob({ data: null, error: { message: "user not found", code: "USER_NOT_FOUND", status: 404 } }),
     );
     await waitFor(() => expect(result.current.error?.code).toBe("USER_NOT_FOUND"));
     expect(result.current.data?.user.id).toBe("alice");
@@ -1156,7 +1158,7 @@ describe("headless hooks", () => {
       () =>
         Promise.resolve({
           data: null,
-          error: { error: "this address is suppressed", code: "ADDRESS_SUPPRESSED", status: 403 },
+          error: { message: "this address is suppressed", code: "ADDRESS_SUPPRESSED", status: 403 },
         }) as never,
     );
     const { result } = renderHook(() => useNudgePreferences(client));

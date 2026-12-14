@@ -16,6 +16,7 @@ const email: OutgoingEmail = {
 const signal = new AbortController().signal;
 
 function fake(body: unknown, status = 200) {
+  // biome-ignore lint/suspicious/noExplicitAny: the tests read the posted JSON freely
   const calls: { url: string; headers: Headers; body: any; signal?: AbortSignal | null }[] = [];
   const f = (async (url: string, init: RequestInit) => {
     calls.push({ url, headers: new Headers(init.headers), body: JSON.parse(init.body as string), signal: init.signal });

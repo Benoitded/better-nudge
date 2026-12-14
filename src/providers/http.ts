@@ -8,6 +8,10 @@ export function notRetryable(err: unknown): unknown {
   return err;
 }
 
+/** A provider's JSON answer, read field by field with optional chaining. */
+// biome-ignore lint/suspicious/noExplicitAny: untyped by nature, every read is guarded
+export type ProviderJson = any;
+
 /**
  * POSTs JSON and returns the parsed body, throwing the provider's own message on a non-2xx answer.
  * Without an idempotency key (`idempotent` false), a network error or a 5xx may hide an email that left, so it is
@@ -20,9 +24,9 @@ export async function postJson(
   headers: Record<string, string>,
   body: unknown,
   signal: AbortSignal,
-  messageOf: (json: any) => string | undefined,
+  messageOf: (json: ProviderJson) => string | undefined,
   idempotent = false,
-): Promise<any> {
+): Promise<ProviderJson> {
   const unsure = (err: unknown) => (idempotent ? err : notRetryable(err));
   let res: Response;
   try {
@@ -42,7 +46,7 @@ export async function postJson(
   } catch (err) {
     throw unsure(err);
   }
-  let json: any;
+  let json: ProviderJson;
   try {
     json = JSON.parse(text);
   } catch {

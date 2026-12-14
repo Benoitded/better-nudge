@@ -11,6 +11,7 @@ const options: NudgeOptions = {
   secret: "test-nudge-secret-test-nudge-secret",
   from: "test@example.com",
   send: async () => {},
+  canReceive: () => true,
   sequences: [
     sequence("a", {
       start: on("signup"),

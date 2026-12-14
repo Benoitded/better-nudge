@@ -10,6 +10,8 @@ export const auth = betterAuth({
     nudge({
       from: "Acme <hello@acme.com>",
       send,
+      // Who may get marketing emails: your consent rule, or () => true (soft opt-in on your own customers).
+      canReceive: () => true,
       sequences: [
         // Organization created, nobody invited after 3 days: email the owner.
         sequence("invite_team", {

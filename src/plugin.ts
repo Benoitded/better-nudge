@@ -21,6 +21,7 @@ import { NUDGE_ERROR_CODES } from "./errors";
 import { nudgeSchema } from "./schema";
 import { createStore } from "./store";
 import type { NudgeOptions } from "./types";
+import { VERSION } from "./version";
 
 const RESERVED_EVENTS = new Set([...USER_EVENTS, ...ORGANIZATION_EVENTS]);
 /**
@@ -42,13 +43,15 @@ const MINUTE = 60;
  * The default rate limits of the public routes, per IP (Better Auth applies them in production, or with
  * `rateLimit.enabled`). Override one with Better Auth's `rateLimit.customRules`, which wins over a plugin's rules:
  * `customRules: { "/nudge/track": { window: 60, max: 120 } }`.
- * `/nudge/unsubscribe*` has none on purpose: one-click POSTs (RFC 8058) come from a mail provider's shared IPs (or,
- * without a client IP, share one bucket for the whole app), a 429 there loses an unsubscribe the mail client already
- * showed as done, and the token is an HMAC, so throttling protects nothing.
+ * `/nudge/unsubscribe*` gets a ceiling no one reaches, because without a rule Better Auth applies its global limit
+ * (100 per 10 s): one-click POSTs (RFC 8058) come from a mail provider's shared IPs (or, without a client IP, share
+ * one bucket for the whole app), a 429 there loses an unsubscribe the mail client already showed as done, and the
+ * token is an HMAC, so throttling protects nothing.
  */
 const NUDGE_RATE_LIMITS = [
   { pathMatcher: (path: string) => path === "/nudge/track", window: MINUTE, max: 60 },
   { pathMatcher: (path: string) => path.startsWith("/nudge/preferences"), window: MINUTE, max: 30 },
+  { pathMatcher: (path: string) => path.startsWith("/nudge/unsubscribe"), window: MINUTE, max: 1_000_000 },
 ];
 const logFailure = (what: string, err: unknown) => console.error(`[better-nudge] could not record ${what}`, err);
 
@@ -71,10 +74,16 @@ export function nudge(options: NudgeOptions) {
     if (RESERVED_EVENTS.has(e)) throw new ValidationError(`clientEvents cannot contain reserved event ${e}`);
   }
   validateSequences(options.sequences);
+  // Marketing email needs a lawful basis the plugin cannot know: the project states its rule once, explicitly.
+  if (!options.canReceive && options.sequences.some((s) => s.steps.some((st) => st.category === "marketing")))
+    throw new ValidationError(
+      "marketing steps need canReceive: return true for the people who may receive marketing emails (their consent, or your soft opt-in rule), or pass canReceive: () => true to send to every verified address",
+    );
   validateSendWindow(options);
   validateRetention(options);
   return {
     id: "nudge",
+    version: VERSION,
     // mergeSchema writes into the object it gets: clone, so two instances never share renamed tables.
     schema: mergeSchema(structuredClone(nudgeSchema), options.schema),
     options,
@@ -169,6 +178,12 @@ export function nudge(options: NudgeOptions) {
         },
       };
     },
-    $Infer: {},
   } satisfies BetterAuthPlugin;
+}
+
+// Registers the plugin's type with Better Auth, so `ctx.context.getPlugin("nudge")` returns its exact type.
+declare module "@better-auth/core" {
+  interface BetterAuthPluginRegistry<AuthOptions, Options> {
+    nudge: { creator: typeof nudge };
+  }
 }

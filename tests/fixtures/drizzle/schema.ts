@@ -103,6 +103,7 @@ export const nudgeActivity = pgTable(
     index("nudgeActivity_event_lastAt_idx").on(table.event, table.lastAt),
     index("nudgeActivity_event_firstAt_idx").on(table.event, table.firstAt),
     index("nudgeActivity_organizationId_idx").on(table.organizationId),
+    index("nudgeActivity_userId_idx").on(table.userId),
   ],
 );
 
@@ -115,6 +116,7 @@ export const nudgeSend = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     organizationId: text("organization_id"),
+    ref: text("ref"),
     sequence: text("sequence").notNull(),
     step: text("step").notNull(),
     anchor: timestamp("anchor").notNull(),
@@ -166,7 +168,10 @@ export const nudgeUnsubscribe = pgTable(
     reason: text("reason"),
     createdAt: timestamp("created_at").notNull(),
   },
-  (table) => [uniqueIndex("nudgeUnsubscribe_key_uidx").on(table.key)],
+  (table) => [
+    uniqueIndex("nudgeUnsubscribe_key_uidx").on(table.key),
+    index("nudgeUnsubscribe_userId_idx").on(table.userId),
+  ],
 );
 
 export const organization = pgTable("organization", {

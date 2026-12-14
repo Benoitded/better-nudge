@@ -5,13 +5,13 @@ import type { NudgeOptions } from "../types";
 import { type AuthSecrets, linkSecret, linkSecrets, verifyUnsubscribe } from "../unsubscribe";
 
 /**
- * An error answered as `{ error, code }` with the code's status.
+ * An error answered as `{ message, code }` (Better Auth's own shape) with the code's status.
  * @param code - The stable code.
- * @param error - The sentence sent as `error` (default: the code's own, optional).
+ * @param error - The sentence sent as `message` (default: the code's own, optional).
  * @returns The error to throw.
  */
 export const refuse = (code: NudgeErrorCode, error: string = NUDGE_ERROR_CODES[code].message) =>
-  new APIError(errorStatus(code), { error, code });
+  new APIError(errorStatus(code), { message: error, code });
 
 /**
  * Reads a required, non-empty string from a request.

@@ -1,4 +1,4 @@
-import { createAuthEndpoint, createAuthMiddleware, sessionMiddleware } from "better-auth/api";
+import { createAuthEndpoint, createAuthMiddleware, sensitiveSessionMiddleware } from "better-auth/api";
 import type { DBAdapter } from "better-auth/types";
 import { planNudges } from "../engine/run";
 import { type MarkedEmail, type MarkInput, mapMarkers, markedHtml, withMarkers } from "../marks";
@@ -172,29 +172,45 @@ const int = (v: unknown, fallback: number, min: number, max: number) => {
 };
 
 /**
+ * Better Auth's admin plugin rule, used when no `isAdmin` is given: one of its `adminRoles` (default `["admin"]`)
+ * among the comma-separated `user.role`, or the user in its `adminUserIds`.
+ * @param u - The signed-in user.
+ * @param plugins - Better Auth's plugins, where the admin plugin's options are read (optional).
+ * @returns Whether the user is an admin.
+ */
+export function isAdminByDefault(u: NudgeUser, plugins?: ReadonlyArray<{ id: string; options?: unknown }>): boolean {
+  const opts = (plugins?.find((p) => p.id === "admin")?.options ?? {}) as {
+    adminRoles?: string | string[];
+    adminUserIds?: string[];
+  };
+  const adminRoles = (Array.isArray(opts.adminRoles) ? opts.adminRoles : (opts.adminRoles ?? "admin").split(",")).map(
+    (r) => r.trim(),
+  );
+  const roles = (u.role ?? "").split(",").map((r) => r.trim());
+  return roles.some((r) => adminRoles.includes(r)) || !!opts.adminUserIds?.includes(u.id);
+}
+
+/**
  * The admin endpoints: every one needs a session whose user passes `isAdmin`.
  * @param options - The nudge options.
  * @returns The endpoints, keyed as they appear on `auth.api`.
  */
 export function adminEndpoints(options: NudgeOptions) {
-  const isAdmin =
-    options.isAdmin ??
-    ((u: NudgeUser) =>
-      (u.role ?? "")
-        .split(",")
-        .map((r) => r.trim())
-        .includes("admin"));
   // Sends rows only need the timeout, not appUrl: a missing baseURL must not break the list.
   const stuckSince = () => stuckBefore(new Date(), options.sendTimeoutMs ?? 30000);
   const markStuck = <R extends { status: SendStatus; createdAt: Date }>(rows: R[]) => {
     const before = stuckSince();
     return rows.map((r) => ({ ...r, stuck: r.status === "claimed" && new Date(r.createdAt) < before }));
   };
-  // Written once: 401 comes from sessionMiddleware, 403 from here.
-  const adminOnly = createAuthMiddleware({ use: [sessionMiddleware] }, async (ctx) => {
-    if (!isAdmin(ctx.context.session.user as unknown as NudgeUser)) throw refuse("FORBIDDEN");
+  // Written once: 401 comes from sensitiveSessionMiddleware, 403 from here. The sensitive variant reads the session
+  // from the database, never the cookie cache, so a demoted admin loses access at once, as in Better Auth's admin plugin.
+  const adminOnly = createAuthMiddleware({ use: [sensitiveSessionMiddleware] }, async (ctx) => {
+    const user = ctx.context.session.user as unknown as NudgeUser;
+    const allowed = options.isAdmin ? options.isAdmin(user) : isAdminByDefault(user, ctx.context.options.plugins);
+    if (!allowed) throw refuse("FORBIDDEN");
   });
-  const guard = { use: [sessionMiddleware, adminOnly] };
+  // The session middleware first as well: it types `ctx.context.session` for the handlers.
+  const guard = { use: [sensitiveSessionMiddleware, adminOnly] };
   const previewBody = {} as {
     sequence: string;
     step: string;

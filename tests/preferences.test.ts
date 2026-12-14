@@ -1,8 +1,9 @@
 import type { BetterAuthOptions } from "better-auth/types";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { on, sequence, step } from "../src/define";
+import { isAdminByDefault } from "../src/endpoints/admin";
 import { createStore } from "../src/store";
-import type { NudgeOptions } from "../src/types";
+import type { NudgeOptions, NudgeUser } from "../src/types";
 import { signUnsubscribe } from "../src/unsubscribe";
 import { makeAuth } from "./helpers/makeAuth";
 
@@ -12,6 +13,7 @@ const options: NudgeOptions = {
   secret,
   from: "from@example.com",
   send: async () => {},
+  canReceive: () => true,
   sequences: [
     sequence("welcome", {
       label: "Welcome tips",
@@ -80,6 +82,19 @@ beforeAll(async () => {
 });
 afterAll(() => ctx.close());
 
+describe("isAdminByDefault", () => {
+  const user = (role: string | null, id = "u1") => ({ id, email: "a@b.c", role }) as NudgeUser;
+  it("follows the admin plugin's adminRoles and adminUserIds, and defaults to admin", () => {
+    expect(isAdminByDefault(user("user, admin"))).toBe(true);
+    expect(isAdminByDefault(user("user"))).toBe(false);
+    const plugins = [{ id: "admin", options: { adminRoles: ["superadmin"], adminUserIds: ["boss"] } }];
+    expect(isAdminByDefault(user("admin"), plugins)).toBe(false);
+    expect(isAdminByDefault(user("superadmin"), plugins)).toBe(true);
+    expect(isAdminByDefault(user(null, "boss"), plugins)).toBe(true);
+    expect(isAdminByDefault(user("owner"), [{ id: "admin", options: { adminRoles: "owner,staff" } }])).toBe(true);
+  });
+});
+
 describe("preferences", () => {
   it("a signed-in user reads and changes preferences", async () => {
     expect(await prefs(alice.headers)).toEqual({
@@ -104,7 +119,7 @@ describe("preferences", () => {
     // A forwarded email must not opt its reader back in.
     const back = await update(t, { scope: "all", subscribed: true });
     expect(back.status).toBe(403);
-    expect(await back.json()).toEqual({ error: "sign in to resubscribe", code: "SIGN_IN_TO_RESUBSCRIBE" });
+    expect(await back.json()).toEqual({ message: "sign in to resubscribe", code: "SIGN_IN_TO_RESUBSCRIBE" });
     expect(await prefs(alice.headers)).toMatchObject({ all: false, canResubscribe: true });
     expect((await update(alice.headers, { scope: "all", subscribed: true })).status).toBe(200);
     expect(await countUnsubscribes()).toBe(0);
@@ -135,7 +150,7 @@ describe("preferences", () => {
       await update(new Headers(), { scope: "all", subscribed: false }),
     ]) {
       expect(res.status).toBe(401);
-      expect(await res.json()).toEqual({ error: expect.any(String), code: expect.any(String) });
+      expect(await res.json()).toEqual({ message: expect.any(String), code: expect.any(String) });
     }
     expect(await countUnsubscribes()).toBe(0);
   });
@@ -149,11 +164,11 @@ describe("preferences", () => {
     ]) {
       const res = await update(alice.headers, body);
       expect(res.status, body.scope).toBe(400);
-      expect(await res.json()).toEqual({ error: "unknown scope", code: "UNKNOWN_SCOPE" });
+      expect(await res.json()).toEqual({ message: "unknown scope", code: "UNKNOWN_SCOPE" });
     }
     const res = await update(alice.headers, { scope: "all", subscribed: "no" });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: "subscribed must be a boolean", code: "INVALID_INPUT" });
+    expect(await res.json()).toEqual({ message: "subscribed must be a boolean", code: "INVALID_INPUT" });
     expect(await countUnsubscribes()).toBe(0);
   });
 
@@ -173,7 +188,7 @@ describe("preferences", () => {
       for (const who of [token, bob.headers]) {
         const r = await update(who, body);
         expect(r.status).toBe(403);
-        expect(await r.json()).toEqual({ error: "this address is suppressed", code: "ADDRESS_SUPPRESSED" });
+        expect(await r.json()).toEqual({ message: "this address is suppressed", code: "ADDRESS_SUPPRESSED" });
       }
     }
     expect(await prefs(token)).toMatchObject({ all: true, suppressed: true });
@@ -223,7 +238,7 @@ describe("admin user record, admin unsubscribe and export", () => {
     expect((await get("/nudge/admin/user?email=carol@example.com", new Headers())).status).toBe(401);
     const denied = await get("/nudge/admin/user?email=carol@example.com", alice.headers);
     expect(denied.status).toBe(403);
-    expect(await denied.json()).toEqual({ error: "forbidden", code: "FORBIDDEN" });
+    expect(await denied.json()).toEqual({ message: "forbidden", code: "FORBIDDEN" });
     expect((await post("/nudge/admin/unsubscribe", alice.headers, { userId: carol.id, scope: "all" })).status).toBe(
       403,
     );
@@ -251,7 +266,7 @@ describe("admin user record, admin unsubscribe and export", () => {
     ] as const) {
       const res = await get(`/nudge/admin/user${q}`, admin.headers);
       expect(res.status).toBe(status);
-      expect(await res.json()).toEqual({ error, code: expect.any(String) });
+      expect(await res.json()).toEqual({ message: error, code: expect.any(String) });
     }
 
     const set = (body: unknown) => post("/nudge/admin/unsubscribe", admin.headers, body);
@@ -275,13 +290,12 @@ describe("admin user record, admin unsubscribe and export", () => {
     ] as const) {
       const res = await set(body);
       expect(res.status).toBe(status);
-      expect(await res.json()).toEqual({ error, code: expect.any(String) });
+      expect(await res.json()).toEqual({ message: error, code: expect.any(String) });
     }
   });
 
   it("export returns every send", async () => {
     const dave = await signUp("dave@example.com");
-    const store = createStore(ctx.adapter);
     // More than one 500-row page, so the export must follow the keyset past the first batch.
     const N = 520;
     for (let i = 0; i < N; i++) {

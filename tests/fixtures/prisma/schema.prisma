@@ -96,6 +96,7 @@ model NudgeActivity {
   @@index([event, firstAt], map: "nudgeActivity_event_firstAt_idx")
   @@index([organizationId], map: "nudgeActivity_organizationId_idx")
   @@map("nudgeActivity")
+  @@index([userId], map: "nudgeActivity_userId_idx")
 }
 
 model NudgeSend {
@@ -118,6 +119,8 @@ model NudgeSend {
   attempts       Int
   createdAt      DateTime
   sentAt         DateTime?
+
+  ref String?
 
   @@unique([key], map: "nudgeSend_key_uidx")
   @@index([userId, sentAt], map: "nudgeSend_userId_sentAt_idx")
@@ -149,6 +152,7 @@ model NudgeUnsubscribe {
 
   @@unique([key], map: "nudgeUnsubscribe_key_uidx")
   @@map("nudgeUnsubscribe")
+  @@index([userId], map: "nudgeUnsubscribe_userId_idx")
 }
 
 model Organization {

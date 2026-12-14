@@ -19,6 +19,7 @@ const base: NudgeOptions = {
   secret: "test-nudge-secret-test-nudge-secret",
   from: "test@example.com",
   send: async () => {},
+  canReceive: () => true,
   sequences: [],
 };
 const h = await makeAuth(base);
@@ -293,6 +294,28 @@ describe("runNudges", () => {
     await h.adapter.deleteMany({ model: "nudgeSetting", where: [{ field: "sequence", value: "$lock" }] });
   });
 
+  it("a run whose lock was taken over stops at its next heartbeat", async () => {
+    const a = await makeUser();
+    const b = await makeUser();
+    const send = okSend();
+    // The first email takes 150 ms; with maxRunMs 1000 the heartbeat comes every 100 ms, before the second email.
+    const slow: Template = async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      return { subject: "Hello", text: "Body" };
+    };
+    const lost: Store = { ...store, refreshLock: async () => false };
+    const report = await run(
+      [seqFor("run-lock-lost", [a, b], { template: slow, category: "transactional" })],
+      send,
+      { maxRunMs: 1000 },
+      NOW,
+      lost,
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report.stoppedBy).toBe("lockLost");
+    expect(error).toHaveBeenCalledWith("[better-nudge] the run lock was taken over by another run: this run stops");
+  });
+
   it("the lock is released when a sequence throws", async () => {
     const spy = vi.spyOn(store, "listActivity").mockRejectedValueOnce(new Error("db down"));
     try {
@@ -375,6 +398,45 @@ describe("runNudges", () => {
     expect(await store.findSend(`old:${id}`)).toBeNull();
     expect(await store.findSend(`kept:${id}`)).not.toBeNull();
     expect((await run([], okSend())).purged).toBe(0);
+  });
+
+  it("retention defaults to 365 days, false keeps everything, and old activity loses its data but not its dates", async () => {
+    const id = await makeUser();
+    const row = (key: string, ageDays: number) =>
+      h.adapter.create({
+        model: "nudgeSend",
+        data: {
+          key,
+          userId: id,
+          sequence: "run-retention-default",
+          step: "5d",
+          anchor: ANCHOR,
+          mode: "live",
+          category: "marketing",
+          status: "sent",
+          retryable: true,
+          to: "x@example.com",
+          subject: "s",
+          attempts: 1,
+          createdAt: new Date(NOW.getTime() - ageDays * DAY),
+        },
+      });
+    await row(`year:${id}`, 366);
+    await row(`month:${id}`, 30);
+    const old = new Date(NOW.getTime() - 400 * DAY);
+    await store.upsertActivity(id, "run_old_event", old, { city: "Lyon" });
+    await store.upsertActivity(id, "run_recent_event", NOW, { city: "Nantes" });
+
+    expect((await run([], okSend(), { retention: false })).purged).toBe(0);
+    expect((await store.getActivity(id, "run_old_event"))?.lastData).toEqual({ city: "Lyon" });
+
+    expect((await run([], okSend())).purged).toBe(1);
+    expect(await store.findSend(`year:${id}`)).toBeNull();
+    expect(await store.findSend(`month:${id}`)).not.toBeNull();
+    const cleared = await store.getActivity(id, "run_old_event");
+    expect(cleared?.lastData ?? null).toBeNull();
+    expect(cleared?.firstAt).toEqual(old);
+    expect((await store.getActivity(id, "run_recent_event"))?.lastData).toEqual({ city: "Nantes" });
   });
 
   it("retention shorter than the longest step + grace + 1d throws", () => {
@@ -546,6 +608,70 @@ describe("runNudges", () => {
     const again = await run([seq], send, {}, later(HOUR));
     expect(send).toHaveBeenCalledTimes(1);
     expect(again.perSequence["run-now-anchor"].skipped).toEqual({ already_sent: 1 });
+  });
+
+  it("two invoices of one person: without ref the second is held back, with ref each gets its email", async () => {
+    const invoices = [
+      { id: "inv-a", dueAt: new Date(NOW.getTime() - 4 * DAY) },
+      { id: "inv-b", dueAt: new Date(NOW.getTime() - 3.5 * DAY) },
+    ];
+    const seqWith = (id: string, userId: string, withRef: boolean) =>
+      sequence(id, {
+        candidates: async () =>
+          invoices.map((i) => ({
+            userId,
+            anchor: i.dueAt,
+            ...(withRef ? { ref: i.id } : {}),
+            data: { invoice: i.id },
+          })),
+        steps: [step("3d", { id: "reminder", template: tpl, category: "transactional" })],
+        mode: "live",
+      });
+    // First run: only invoice A is due (B is 12 hours short); second run: B is due too.
+    const firstRun = new Date(NOW.getTime() - 0.9 * DAY);
+
+    const plain = await makeUser();
+    const plainSend = okSend();
+    await run([seqWith("run-no-ref", plain, false)], plainSend, {}, firstRun);
+    const plainAgain = await run([seqWith("run-no-ref", plain, false)], plainSend);
+    expect(plainSend).toHaveBeenCalledTimes(1);
+    expect(plainAgain.perSequence["run-no-ref"].skipped).toMatchObject({ already_sent: 2 });
+
+    const refd = await makeUser();
+    const refSend = okSend();
+    await run([seqWith("run-ref", refd, true)], refSend, {}, firstRun);
+    const refAgain = await run([seqWith("run-ref", refd, true)], refSend);
+    expect(refSend).toHaveBeenCalledTimes(2);
+    expect(refAgain.perSequence["run-ref"].sent).toBe(1);
+    const rows = await h.adapter.findMany<{ key: string; ref: string | null }>({
+      model: "nudgeSend",
+      where: [{ field: "sequence", value: "run-ref" }],
+    });
+    expect(rows.map((r) => r.ref).sort()).toEqual(["inv-a", "inv-b"]);
+    expect(rows.map((r) => r.key).sort()).toEqual(
+      invoices.map((i) => sendKey("live", "run-ref", "reminder", refd, i.dueAt, undefined, i.id)).sort(),
+    );
+  });
+
+  it("candidates(): a ref that is not a non-empty string is skipped error", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const id = await makeUser();
+      const send = okSend();
+      const seq = sequence("run-bad-ref", {
+        candidates: async () => [
+          { userId: id, anchor: ANCHOR, ref: "" },
+          { userId: id, anchor: ANCHOR, ref: "x".repeat(129) },
+        ],
+        steps: [step("5d", { id: "5d", template: tpl })],
+        mode: "live",
+      });
+      const report = await run([seq], send);
+      expect(send).not.toHaveBeenCalled();
+      expect(report.perSequence["run-bad-ref"].skipped).toEqual({ error: 2 });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("an activity anchor that moves between the scan and the send is not sent", async () => {

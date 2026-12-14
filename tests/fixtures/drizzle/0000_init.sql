@@ -50,6 +50,7 @@ CREATE TABLE "nudge_send" (
 	"key" text NOT NULL,
 	"user_id" text NOT NULL,
 	"organization_id" text,
+	"ref" text,
 	"sequence" text NOT NULL,
 	"step" text NOT NULL,
 	"anchor" timestamp NOT NULL,
@@ -146,6 +147,7 @@ CREATE UNIQUE INDEX "nudgeActivity_key_uidx" ON "nudge_activity" USING btree ("k
 CREATE INDEX "nudgeActivity_event_lastAt_idx" ON "nudge_activity" USING btree ("event","last_at");--> statement-breakpoint
 CREATE INDEX "nudgeActivity_event_firstAt_idx" ON "nudge_activity" USING btree ("event","first_at");--> statement-breakpoint
 CREATE INDEX "nudgeActivity_organizationId_idx" ON "nudge_activity" USING btree ("organization_id");--> statement-breakpoint
+CREATE INDEX "nudgeActivity_userId_idx" ON "nudge_activity" USING btree ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "nudgeSend_key_uidx" ON "nudge_send" USING btree ("key");--> statement-breakpoint
 CREATE INDEX "nudgeSend_userId_sentAt_idx" ON "nudge_send" USING btree ("user_id","sent_at");--> statement-breakpoint
 CREATE INDEX "nudgeSend_createdAt_idx" ON "nudge_send" USING btree ("created_at");--> statement-breakpoint
@@ -153,5 +155,6 @@ CREATE INDEX "nudgeSend_sequence_createdAt_idx" ON "nudge_send" USING btree ("se
 CREATE INDEX "nudgeSend_status_createdAt_idx" ON "nudge_send" USING btree ("status","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "nudgeSetting_sequence_uidx" ON "nudge_setting" USING btree ("sequence");--> statement-breakpoint
 CREATE UNIQUE INDEX "nudgeUnsubscribe_key_uidx" ON "nudge_unsubscribe" USING btree ("key");--> statement-breakpoint
+CREATE INDEX "nudgeUnsubscribe_userId_idx" ON "nudge_unsubscribe" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "session_userId_idx" ON "session" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "verification_identifier_idx" ON "verification" USING btree ("identifier");

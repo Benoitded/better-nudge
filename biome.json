@@ -3,6 +3,16 @@
   "javascript": { "formatter": { "quoteStyle": "double" } },
   "linter": { "enabled": true, "rules": { "preset": "recommended" } },
   "files": {
-    "includes": ["**", "!dist", "!.superpowers", "!node_modules", "!docs", "!examples", "!tests/fixtures", "!*.md"]
+    "includes": [
+      "**",
+      "!dist",
+      "!.superpowers",
+      "!node_modules",
+      "!docs",
+      "!examples",
+      "!tests/fixtures",
+      "!*.md",
+      "!skills"
+    ]
   }
 }

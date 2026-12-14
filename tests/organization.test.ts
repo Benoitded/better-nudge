@@ -20,6 +20,7 @@ const base: NudgeOptions = {
   secret: "test-nudge-secret-test-nudge-secret",
   from: "test@example.com",
   send: async () => {},
+  canReceive: () => true,
   sequences: [],
 };
 const h = await makeAuth(base, {
@@ -285,10 +286,10 @@ describe("organization sequences", () => {
     await api.nudgeTrack({ body: { organizationId: org.id, event: "project.created" } });
     expect(await store.getActivity({ organizationId: org.id }, "project.created")).toMatchObject({ count: 1 });
     await expect(api.nudgeTrack({ body: { organizationId: org.id, event: "login" } })).rejects.toMatchObject({
-      body: { error: "login is a person event" },
+      body: { message: "login is a person event" },
     });
     await expect(api.nudgeTrack({ body: { userId: owner.id, event: "member.added" } })).rejects.toMatchObject({
-      body: { error: "member.added is an organization event" },
+      body: { message: "member.added is an organization event" },
     });
 
     const browser = await makeAuth(

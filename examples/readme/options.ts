@@ -1,6 +1,6 @@
 import type { NudgeOptions } from "better-nudge";
 
-// Another guard than the default (`admin` among the comma-separated roles of `user.role`).
+// Another guard than the default (the admin plugin's adminRoles, default `admin`, among the roles of `user.role`).
 export const admin = {
   isAdmin: (user) => user.role === "owner",
 } satisfies Partial<NudgeOptions>;

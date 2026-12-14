@@ -1,3 +1,4 @@
+import { retentionMs } from "../define";
 import { parseDuration } from "../duration";
 import { withTimeout } from "../render";
 import { type Activity, activityKey, MAX_ATTEMPTS, type Owner, type SendRow, type Store } from "../store";
@@ -16,7 +17,7 @@ import { dueStep, scanWindow } from "./due";
 export type Resolved = Required<
   Pick<NudgeOptions, "dailyBudget" | "maxPerRun" | "maxRunMs" | "sendTimeoutMs" | "callbackTimeoutMs">
 > &
-  NudgeOptions & { graceMs: number; appUrl: string; secret: string };
+  NudgeOptions & { graceMs: number; appUrl: string; secret: string; retentionMs: number | null };
 
 export interface Evaluated {
   seq: SequenceDef;
@@ -33,6 +34,8 @@ export interface Evaluated {
 }
 
 const PAGE = 500;
+/** The longest ref a candidates() row may give: it is part of the send key. */
+const MAX_REF = 128;
 const DAY_MS = 86_400_000;
 const UNSTABLE_MS = 1000;
 
@@ -55,6 +58,7 @@ export function resolveOptions(options: NudgeOptions, appUrl: string, secret = o
     sendTimeoutMs: options.sendTimeoutMs ?? 30000,
     callbackTimeoutMs: options.callbackTimeoutMs ?? 30000,
     graceMs: parseDuration(options.grace ?? "48h"),
+    retentionMs: retentionMs(options),
     appUrl,
     secret,
   };
@@ -68,7 +72,9 @@ export function resolveOptions(options: NudgeOptions, appUrl: string, secret = o
  * @param userId - The user id (the recipient).
  * @param anchor - The candidate's anchor.
  * @param organizationId - The organization, for an organization sequence (optional).
- * @returns The key: `mode:sequence:step:user:anchor`, or `mode:sequence:step:organization:user:anchor`.
+ * @param ref - The object the email is about, from candidates() (optional).
+ * @returns The key: `mode:sequence:step:user:anchor`, or `mode:sequence:step:organization:user:anchor`, with
+ * `:ref` after the user when there is one (keys without a ref never change).
  */
 export function sendKey(
   mode: Exclude<Mode, "off">,
@@ -77,9 +83,11 @@ export function sendKey(
   userId: string,
   anchor: Date,
   organizationId?: string,
+  ref?: string,
 ) {
   const who = organizationId === undefined ? userId : `${organizationId}:${userId}`;
-  return `${mode}:${seqId}:${stepId}:${who}:${Math.floor(anchor.getTime() / 1000)}`;
+  const about = ref === undefined ? who : `${who}:${ref}`;
+  return `${mode}:${seqId}:${stepId}:${about}:${Math.floor(anchor.getTime() / 1000)}`;
 }
 
 /**
@@ -154,12 +162,15 @@ async function* candidatesOf(
       const anchor = raw instanceof Date || typeof raw === "string" || typeof raw === "number" ? new Date(raw) : null;
       // An organization row names its organization; its recipients are filled in later, by expand.
       const id = org ? c.organizationId : c.userId;
-      const valid = typeof id === "string" && id !== "" && anchor && !Number.isNaN(anchor.getTime());
+      const ref = c.ref;
+      const validRef = ref === undefined || (typeof ref === "string" && ref !== "" && ref.length <= MAX_REF);
+      const valid = typeof id === "string" && id !== "" && anchor && !Number.isNaN(anchor.getTime()) && validRef;
       const data = (c.data as Record<string, unknown> | undefined) ?? {};
       if (!valid) return { userId: String(org ? "" : c.userId), anchor: now, data: {}, invalid: true };
+      const about = ref === undefined ? {} : { ref: ref as string };
       return org
-        ? { userId: "", organizationId: id, anchor: anchor as Date, data }
-        : { userId: id, anchor: anchor as Date, data };
+        ? { userId: "", organizationId: id, ...about, anchor: anchor as Date, data }
+        : { userId: id, ...about, anchor: anchor as Date, data };
     });
     for (let i = 0; i < scanned.length; i += PAGE) yield scanned.slice(i, i + PAGE);
     return;
@@ -379,11 +390,13 @@ async function check(
 ): Promise<Checked> {
   const step = seq.steps[stepIndex];
   // Catches an anchor that candidates() derives from now, which changes the key on every run.
-  const sentKey = `${step.id}:${c.organizationId ?? ""}:${c.userId}`;
+  const sentKey = `${step.id}:${c.organizationId ?? ""}:${c.userId}:${c.ref ?? ""}`;
   const sentSince = (batch.since.get(c.userId) ?? []).some(
     (s) =>
       s.step === step.id &&
       (c.organizationId === undefined || s.organizationId === c.organizationId) &&
+      // With a ref, only that object's sends count: another invoice of the same person has its own emails.
+      (c.ref === undefined || s.ref === c.ref) &&
       new Date(s.createdAt).getTime() > c.anchor.getTime(),
   );
   if (sentSince || batch.passed.has(sentKey)) return { skip: "already_sent", user: null };
@@ -590,8 +603,8 @@ export async function* evaluate(store: Store, opts: Resolved, seq: SequenceDef, 
           ? { index: 0, dueAt: new Date(candidate.anchor.getTime() + seq.steps[0].afterMs) }
           : dueStep(candidate.anchor, seq.steps, opts.graceMs, now);
       if (!due) return [];
-      const { userId, anchor, organizationId } = candidate;
-      const key = sendKey(mode, seq.id, seq.steps[due.index].id, userId, anchor, organizationId);
+      const { userId, anchor, organizationId, ref } = candidate;
+      const key = sendKey(mode, seq.id, seq.steps[due.index].id, userId, anchor, organizationId, ref);
       const pre: SkipReason | undefined = noRecipient ? "no_recipient" : recipientError ? "error" : undefined;
       return [{ candidate, organization: organization ?? null, due, key, invalid, unstable, pre, recipientError }];
     });
@@ -612,7 +625,10 @@ export async function* evaluate(store: Store, opts: Resolved, seq: SequenceDef, 
       }
       if (r.pre) return { skip: r.pre, user: null };
       if (r.invalid) {
-        once("warn", "candidates() returned an invalid row (userId must be a string, anchor a valid date)");
+        once(
+          "warn",
+          `candidates() returned an invalid row (userId must be a string, anchor a valid date, ref a string of 1 to ${MAX_REF} characters)`,
+        );
         return { skip: "error", user: null };
       }
       if (r.unstable) {

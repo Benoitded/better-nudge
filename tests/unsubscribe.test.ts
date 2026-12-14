@@ -10,6 +10,7 @@ const options: NudgeOptions = {
   secret,
   from: "test@example.com",
   send: async () => {},
+  canReceive: () => true,
   sequences: [
     sequence("a", {
       start: on("signup"),
@@ -178,6 +179,7 @@ describe("unsubscribe endpoints", () => {
       );
       expect(await done.text()).toContain("Votre désabonnement est enregistré.");
       expect(html).toContain('name="keep:a"');
+      expect(html).toContain('<input type="hidden" name="shown:a" value="1">');
       expect(html).not.toContain('name="keep:tx"');
       expect(html).toContain('name="scope" value="all"');
       expect(html).toContain(`action="unsubscribe/choices?t=${encodeURIComponent(token)}"`);
@@ -197,6 +199,11 @@ describe("unsubscribe endpoints", () => {
           start: on("signup"),
           steps: [step("1d", { id: "1d", template: () => ({ subject: "s", text: "t" }) })],
         }),
+        // Deployed after the page loaded: the form never showed it.
+        sequence("c", {
+          start: on("signup"),
+          steps: [step("1d", { id: "1d", template: () => ({ subject: "s", text: "t" }) })],
+        }),
       ],
     });
     try {
@@ -210,11 +217,13 @@ describe("unsubscribe endpoints", () => {
       await s.unsubscribe(id, "b", "user");
       const token = await signUnsubscribe(secret, id, "a");
       const choices = `http://localhost:3000/api/auth/nudge/unsubscribe/choices?t=${encodeURIComponent(token)}`;
-      // "a" is left unchecked, "b" is posted checked: a is turned off, b stays off.
-      const res = await own.auth.handler(new Request(choices, { method: "POST", headers: form, body: "keep%3Ab=1" }));
+      // The page showed "a" (b was already off, c did not exist yet); "a" is left unchecked: a is turned off,
+      // b stays off, c stays on.
+      const res = await own.auth.handler(new Request(choices, { method: "POST", headers: form, body: "shown%3Aa=1" }));
       expect(res.status).toBe(200);
       expect(await s.isUnsubscribed(id, "a")).toBe(true);
       expect(await s.isUnsubscribed(id, "b")).toBe(true);
+      expect(await s.isUnsubscribed(id, "c")).toBe(false);
       await s.unsubscribe(id, "suppressed", "bounce");
       await s.resubscribe(id, "a");
       const suppressed = await own.auth.handler(new Request(choices, { method: "POST", headers: form, body: "" }));
